@@ -12,12 +12,20 @@ class AnonymousRequesterData
         public string $lastName,
         public string $email,
         public ?string $locale = null,
-    ) {
-        //
-    }
+    ) {}
 
     public function fullName(): string
     {
         return $this->lastName.', '.$this->firstName;
+    }
+
+    /** @return array{name: string, email: string, locale?: string} */
+    public function toPayload(): array
+    {
+        return array_filter([
+            'name' => $this->fullName(),
+            'email' => $this->email,
+            'locale' => $this->locale,
+        ], static fn (mixed $value): bool => $value !== null);
     }
 }

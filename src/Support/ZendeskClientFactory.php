@@ -1,0 +1,138 @@
+<?php
+
+namespace AlexanderPoellmann\LaravelZendesk\Support;
+
+use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory as ZendeskClientFactoryContract;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\HandlerStack;
+use Zendesk\API\Exceptions\AuthException;
+use Zendesk\API\HttpClient;
+use Zendesk\API\Middleware\RetryHandler;
+
+class ZendeskClientFactory implements ZendeskClientFactoryContract
+{
+    private ?HttpClient $anonymousClient = null;
+
+    private ?HttpClient $authenticatedClient = null;
+
+    public function anonymous(): HttpClient
+    {
+        return $this->anonymousClient ??= $this->makeClient();
+    }
+
+    public function authenticated(): HttpClient
+    {
+        if ($this->authenticatedClient instanceof HttpClient) {
+            return $this->authenticatedClient;
+        }
+
+        $client = $this->makeClient();
+        $method = strtolower(trim((string) $this->config('auth', 'auth', 'auto')));
+        $username = $this->nullableString($this->config('username', 'username'));
+        $token = $this->nullableString($this->config('token', 'token'));
+
+        if ($method === 'auto') {
+            $method = $username === null ? 'oauth' : 'basic';
+        }
+
+        try {
+            match ($method) {
+                'basic' => $this->setBasicAuthentication($client, $username, $token),
+                'oauth' => $this->setOauthAuthentication($client, $token),
+                default => throw ZendeskException::invalidAuthenticationMethod($method),
+            };
+        } catch (AuthException $exception) {
+            throw ZendeskException::authenticationFailed($exception);
+        }
+
+        return $this->authenticatedClient = $client;
+    }
+
+    private function makeClient(): HttpClient
+    {
+        $subdomain = $this->nullableString($this->config('subdomain', 'subdomain'));
+
+        if ($subdomain === null) {
+            throw ZendeskException::missingConfiguration('subdomain');
+        }
+
+        $handler = HandlerStack::create();
+        $handler->push(new RetryHandler([
+            'retry_if' => static function ($retries, $request, $response, $exception): bool {
+                return $exception instanceof RequestException
+                    && str_contains(strtolower($exception->getMessage()), 'ssl');
+            },
+        ]), 'retry_handler');
+
+        $guzzle = new GuzzleClient([
+            'handler' => $handler,
+            'connect_timeout' => (float) $this->config('connect_timeout', null, 5),
+            'timeout' => (float) $this->config('timeout', null, 30),
+        ]);
+
+        return new HttpClient(
+            subdomain: $subdomain,
+            scheme: (string) $this->config('scheme', null, 'https'),
+            hostname: (string) $this->config('hostname', null, 'zendesk.com'),
+            port: (int) $this->config('port', null, 443),
+            guzzle: $guzzle,
+        );
+    }
+
+    private function setBasicAuthentication(HttpClient $client, ?string $username, ?string $token): void
+    {
+        if ($username === null) {
+            throw ZendeskException::missingConfiguration('username');
+        }
+
+        if ($token === null) {
+            throw ZendeskException::missingConfiguration('token');
+        }
+
+        $client->setAuth('basic', [
+            'username' => $username,
+            'token' => $token,
+        ]);
+    }
+
+    private function setOauthAuthentication(HttpClient $client, ?string $token): void
+    {
+        if ($token === null) {
+            throw ZendeskException::missingConfiguration('token');
+        }
+
+        $client->setAuth('oauth', ['token' => $token]);
+    }
+
+    private function config(string $key, ?string $legacyKey = null, mixed $default = null): mixed
+    {
+        $value = config("laravel-zendesk.{$key}");
+
+        if ($value !== null && $value !== '') {
+            return $value;
+        }
+
+        if ($legacyKey !== null) {
+            $legacyValue = config("services.zendesk.{$legacyKey}");
+
+            if ($legacyValue !== null && $legacyValue !== '') {
+                return $legacyValue;
+            }
+        }
+
+        return $default;
+    }
+
+    private function nullableString(mixed $value): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $value = trim($value);
+
+        return $value === '' ? null : $value;
+    }
+}

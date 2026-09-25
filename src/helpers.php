@@ -2,7 +2,9 @@
 
 use AlexanderPoellmann\LaravelZendesk\Zendesk;
 
-function zendesk(): Zendesk
-{
-    return app(Zendesk::class);
+if (! function_exists('zendesk')) {
+    function zendesk(): Zendesk
+    {
+        return app(Zendesk::class);
+    }
 }

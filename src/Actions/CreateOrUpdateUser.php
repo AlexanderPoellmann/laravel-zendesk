@@ -2,29 +2,30 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
+use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\UserData;
 use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
-use Exception;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use Throwable;
 
 class CreateOrUpdateUser
 {
-    public function execute(UserData $data): ?UserResponse
+    public function __construct(private ZendeskClientFactory $clients) {}
+
+    public function execute(UserData $data): UserResponse
     {
         try {
-            $response = zendesk()->authenticate()->users()->createOrUpdate([
-                'name' => $data->fullName(),
-                'email' => $data->email,
-                'phone' => $data->phone ?? '',
-                'role' => $data->role->value,
-            ]);
+            $response = $this->clients->authenticated()->users()->createOrUpdate($data->toPayload());
 
             if (! isset($response->user)) {
-                return null;
+                throw ZendeskException::unexpectedResponse('create or update user', 'user');
             }
 
             return UserResponse::from($response->user);
-        } catch (Exception $e) {
-            return null;
+        } catch (ZendeskException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            throw ZendeskException::requestFailed('create or update user', $exception);
         }
     }
 }

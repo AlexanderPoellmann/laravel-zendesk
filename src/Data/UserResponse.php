@@ -9,17 +9,17 @@ class UserResponse extends Data
 {
     public function __construct(
         public int $id,
-        public string $url,
-        public string $name,
-        public string $email,
-        public string $created_at,
-        public string $updated_at,
-        public string $time_zone,
-        public string $iana_time_zone,
-        public string $locale,
+        public ?string $url = null,
+        public ?string $name = null,
+        public ?string $email = null,
+        public ?string $created_at = null,
+        public ?string $updated_at = null,
+        public ?string $time_zone = null,
+        public ?string $iana_time_zone = null,
+        public ?string $locale = null,
         public string $role = UserRoles::EndUser->value,
         public ?string $phone = null,
-        public ?string $organization_id = null,
+        public ?int $organization_id = null,
         public ?string $details = null,
         public ?string $notes = null,
         public ?string $ticket_restriction = null,
@@ -27,7 +27,5 @@ class UserResponse extends Data
         public bool $active = false,
         public bool $suspended = false,
         public bool $restricted_agent = true,
-    ) {
-        //
-    }
+    ) {}
 }

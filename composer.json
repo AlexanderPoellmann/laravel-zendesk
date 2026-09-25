@@ -1,8 +1,7 @@
 {
     "name": "alexanderpoellmann/laravel-zendesk",
-    "description": "A Laravel wrapper for the Zendesk API client",
+    "description": "A Laravel wrapper for the Zendesk Support API client with first-class anonymous request and ticket management workflows",
     "keywords": [
-        "AlexanderPoellmann",
         "laravel",
         "laravel-zendesk",
         "zendesk"
@@ -12,29 +11,30 @@
     "authors": [
         {
             "name": "Alexander Manfred Poellmann",
-            "homepage": "https://twitter.com/AMPoellmann",
+            "homepage": "https://github.com/alexanderpoellmann",
             "role": "Developer"
         }
     ],
     "require": {
         "php": "^8.4",
+        "guzzlehttp/guzzle": "^7.9",
         "illuminate/contracts": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0",
         "spatie/laravel-data": "^4.20",
         "spatie/laravel-package-tools": "^1.16",
         "zendesk/zendesk_api_client_php": "^4.1"
     },
     "require-dev": {
-        "laravel/pint": "^1.29",
-        "nunomaduro/collision": "^8.8",
         "larastan/larastan": "^3.8",
+        "laravel/pint": "^1.29",
+        "mockery/mockery": "^1.6",
+        "nunomaduro/collision": "^8.8",
         "orchestra/testbench": "^10.0|^11.0",
         "pestphp/pest": "^4.0",
-        "pestphp/pest-plugin-arch": "^4.0",
         "pestphp/pest-plugin-laravel": "^4.0",
         "phpstan/extension-installer": "^1.4",
         "phpstan/phpstan-deprecation-rules": "^2.0",
-        "phpstan/phpstan-phpunit": "^2.0",
-        "spatie/laravel-ray": "^1.35"
+        "phpstan/phpstan-phpunit": "^2.0"
     },
     "autoload": {
         "psr-4": {
@@ -46,8 +46,7 @@
     },
     "autoload-dev": {
         "psr-4": {
-            "AlexanderPoellmann\\LaravelZendesk\\Tests\\": "tests/",
-            "Workbench\\App\\": "workbench/app/"
+            "AlexanderPoellmann\\LaravelZendesk\\Tests\\": "tests/"
         }
     },
     "scripts": {
@@ -56,7 +55,8 @@
         "analyse": "vendor/bin/phpstan analyse",
         "test": "vendor/bin/pest",
         "test-coverage": "vendor/bin/pest --coverage",
-        "format": "vendor/bin/pint"
+        "format": "vendor/bin/pint",
+        "format:test": "vendor/bin/pint --test"
     },
     "config": {
         "sort-packages": true,
@@ -71,7 +71,7 @@
                 "AlexanderPoellmann\\LaravelZendesk\\ZendeskServiceProvider"
             ],
             "aliases": {
-                "Zendesk": "AlexanderPoellmann\\LaravelZendesk\\Zendesk"
+                "Zendesk": "AlexanderPoellmann\\LaravelZendesk\\Facades\\Zendesk"
             }
         }
     },

@@ -2,34 +2,30 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
+use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
-use Exception;
-use Zendesk\API\Exceptions\ApiResponseException;
-use Zendesk\API\Exceptions\AuthException;
-use Zendesk\API\Exceptions\ResponseException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use Throwable;
 
 class CreateTicket
 {
-    public function execute(TicketData $data): ?TicketResponse
+    public function __construct(private ZendeskClientFactory $clients) {}
+
+    public function execute(TicketData $data): TicketResponse
     {
         try {
-            $response = zendesk()->authenticate()->tickets()->create([
-                'subject' => $data->subject,
-                'comment' => [
-                    'body' => $data->body,
-                ],
-                'priority' => $data->priority,
-                'uploads' => $data->uploads,
-            ]);
+            $response = $this->clients->authenticated()->tickets()->create($data->toPayload());
 
             if (! isset($response->ticket)) {
-                return null;
+                throw ZendeskException::unexpectedResponse('create ticket', 'ticket');
             }
 
             return TicketResponse::from($response->ticket);
-        } catch (ApiResponseException|AuthException|ResponseException|Exception $e) {
-            return null;
+        } catch (ZendeskException $exception) {
+            throw $exception;
+        } catch (Throwable $exception) {
+            throw ZendeskException::requestFailed('create ticket', $exception);
         }
     }
 }

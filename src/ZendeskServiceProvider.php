@@ -2,6 +2,8 @@
 
 namespace AlexanderPoellmann\LaravelZendesk;
 
+use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory as ZendeskClientFactoryContract;
+use AlexanderPoellmann\LaravelZendesk\Support\ZendeskClientFactory;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 
@@ -16,16 +18,8 @@ class ZendeskServiceProvider extends PackageServiceProvider
 
     public function packageRegistered(): void
     {
-        $this->app->scoped(Zendesk::class, function () {
-            $subdomain = config('services.zendesk.subdomain');
-            $username = config('services.zendesk.username');
-            $token = config('services.zendesk.token');
+        $this->app->scoped(ZendeskClientFactoryContract::class, ZendeskClientFactory::class);
 
-            return new Zendesk(
-                subdomain: $subdomain,
-                username: $username,
-                token: $token,
-            );
-        });
+        $this->app->scoped(Zendesk::class);
     }
 }
