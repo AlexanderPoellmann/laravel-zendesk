@@ -2,6 +2,27 @@
 
 All notable changes to `laravel-zendesk` will be documented in this file.
 
+## Unreleased
+
+### Added
+
+- `ticket($id)` returns a `ZendeskTicket` with `find()`, `update()`, `delete()`, `recipients()` and `findComment()` for one ticket.
+- `recipients()` returns the email addresses of a ticket's requester, CCs and followers as `TicketRecipients`, loading users in batches of 100.
+- `findComment()` finds the newest comment with a given body, and optionally a given ID, as `CommentResponse`.
+- `findUser()` and `currentUser()` look up a user and the user the credentials belong to.
+- `UserResponse::isActiveAgent()` tells whether a user is an active, unsuspended agent or admin.
+- `withoutRetries()` runs a callback with the clients' automatic retries switched off, so a state-changing request is not resent after a lost response. The callback receives the `Zendesk` instance to make its calls through.
+- `Contracts\ControlsRetries`, which a replacement client factory implements to support `withoutRetries()`.
+
+### Changed
+
+- The default client factory installs the upstream retry decision behind a switch that `withoutRetries()` controls. The retry rules themselves are unchanged.
+- `Zendesk` takes four more constructor dependencies. This matters only if you construct it yourself instead of resolving it from the container.
+
+### Fixed
+
+- `authenticate()` no longer stays in effect after a call to one of the package's own methods. Before, `authenticate()->createTicket(…)` left the mark set, so the next raw-client call, such as `requests()->create(…)`, was sent with the agent's credentials instead of anonymously. The next call on the instance now always uses up the mark.
+
 ## 2026-09-25
 
 ### Added

@@ -2,20 +2,27 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Support;
 
+use AlexanderPoellmann\LaravelZendesk\Contracts\ControlsRetries;
 use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory as ZendeskClientFactoryContract;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use Closure;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use Zendesk\API\Exceptions\AuthException;
 use Zendesk\API\HttpClient;
 use Zendesk\API\Middleware\RetryHandler;
 
-class ZendeskClientFactory implements ZendeskClientFactoryContract
+class ZendeskClientFactory implements ControlsRetries, ZendeskClientFactoryContract
 {
     private ?HttpClient $anonymousClient = null;
 
     private ?HttpClient $authenticatedClient = null;
+
+    private bool $retriesEnabled = true;
 
     public function anonymous(): HttpClient
     {
@@ -50,6 +57,18 @@ class ZendeskClientFactory implements ZendeskClientFactoryContract
         return $this->authenticatedClient = $client;
     }
 
+    public function withoutRetries(Closure $callback): mixed
+    {
+        $previous = $this->retriesEnabled;
+        $this->retriesEnabled = false;
+
+        try {
+            return $callback();
+        } finally {
+            $this->retriesEnabled = $previous;
+        }
+    }
+
     private function makeClient(): HttpClient
     {
         $subdomain = $this->nullableString($this->config('subdomain', 'subdomain'));
@@ -58,13 +77,20 @@ class ZendeskClientFactory implements ZendeskClientFactoryContract
             throw ZendeskException::missingConfiguration('subdomain');
         }
 
-        $handler = HandlerStack::create();
-        $handler->push(new RetryHandler([
+        $retries = new RetryHandler([
             'retry_if' => static function ($retries, $request, $response, $exception): bool {
                 return $exception instanceof RequestException
                     && str_contains(strtolower($exception->getMessage()), 'ssl');
             },
-        ]), 'retry_handler');
+        ]);
+        $shouldRetry = $retries->shouldRetryRequest();
+
+        $handler = HandlerStack::create();
+        $handler->push(Middleware::retry(
+            fn (int $attempts, RequestInterface $request, ?ResponseInterface $response = null, mixed $exception = null): bool => $this->retriesEnabled
+                && $shouldRetry($attempts, $request, $response, $exception),
+            $retries->delay(),
+        ), 'retry_handler');
 
         $guzzle = new GuzzleClient([
             'handler' => $handler,

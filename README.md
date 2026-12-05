@@ -189,6 +189,36 @@ foreach (Zendesk::authenticatedClient()->tickets()->iterator(['page[size]' => 10
 }
 ```
 
+### Working with one ticket
+
+`ticket()` returns a `ZendeskTicket` for one ticket ID. Creating it sends no request.
+
+```php
+$ticket = Zendesk::ticket(123);
+
+$loaded = $ticket->find();
+$ticket->update(['status' => 'pending']);
+$ticket->delete();
+
+// Email addresses of the requester, CCs and followers.
+$recipients = $ticket->recipients();
+$recipients->requester_id;    // 10
+$recipients->requester_email; // 'customer@example.com'
+$recipients->cc_emails;       // [11 => 'colleague@example.com'], keyed by user ID
+$recipients->follower_emails; // [20 => 'agent@example.com'], keyed by user ID
+
+// Read the recipients of a ticket you already loaded, for example before
+// a safe update based on its updated_at.
+$recipients = $ticket->recipients($loaded);
+
+// The newest comment with exactly this body (and, optionally, this ID).
+$comment = $ticket->findComment('Here is the report.', commentId: 501);
+```
+
+`recipients()` loads the users in one request per 100 users. Each address is trimmed, validated, then lowercased. It throws a `ZendeskException` when the ticket has no requester or a recipient has no valid email address. CCs come from the ticket's `email_cc_ids` and followers from its `follower_ids`.
+
+`findComment()` compares the plain `body` exactly, so a comment sent as `html_body` or reformatted by Zendesk may not match. It searches at most 5 pages of 100 comments, newest first, and returns `null` when none matches. Pass `maxPages` to search further. `null` only means no match was found in the searched pages.
+
 ## Users and attachments
 
 ```php
@@ -206,6 +236,15 @@ $upload = Zendesk::uploadAuthenticatedAttachment(
 ```
 
 `uploadAttachment()` remains an alias for an **anonymous** upload for backwards compatibility. Prefer the explicit `uploadAnonymousAttachment()` or `uploadAuthenticatedAttachment()` methods in new code.
+
+Look up a user, or the user your credentials belong to:
+
+```php
+$agent = Zendesk::findUser(55);
+$agent->isActiveAgent(); // an active, unsuspended agent or admin
+
+$integration = Zendesk::currentUser();
+```
 
 ## Dependency injection, helper, and facade
 
@@ -265,6 +304,23 @@ try {
 
 This is especially important for ticket creation: blindly retrying state-changing requests can create duplicate tickets. The package keeps the upstream client's conservative retry middleware and adds explicit connection/response timeouts; application-level retries should be intentional.
 
+That retry middleware also resends a request after a connection error, which includes a response timeout. Zendesk may already have processed the first attempt, so a create or update can happen twice. Wrap such calls in `withoutRetries()` and handle an uncertain outcome in your application:
+
+```php
+use AlexanderPoellmann\LaravelZendesk\Zendesk as ZendeskClient;
+
+try {
+    $ticket = Zendesk::withoutRetries(fn (ZendeskClient $zendesk) => $zendesk->createTicket(
+        subject: 'Customer reported an issue',
+        body: 'Initial agent comment.',
+    ));
+} catch (ZendeskException $exception) {
+    // The ticket may or may not exist now: check before trying again.
+}
+```
+
+Make the calls through the instance the callback receives: retries are switched off only for its clients. They stay off for both clients until the callback returns or throws, so wait for any asynchronous request inside the callback.
+
 ## Replacing the client factory
 
 Actions depend on the `ZendeskClientFactory` contract. You may replace the implementation in your own service provider, which is useful for custom transport requirements or a future upstream-client migration:
@@ -274,6 +330,8 @@ use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 
 $this->app->scoped(ZendeskClientFactory::class, CustomZendeskClientFactory::class);
 ```
+
+To support `withoutRetries()`, the replacement factory must also implement `AlexanderPoellmann\LaravelZendesk\Contracts\ControlsRetries`. Otherwise `withoutRetries()` throws a `ZendeskException` before it runs the callback.
 
 ## Upstream client status
 

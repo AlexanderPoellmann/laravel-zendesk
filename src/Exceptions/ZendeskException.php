@@ -45,4 +45,19 @@ class ZendeskException extends RuntimeException
     {
         return new static("The attachment [{$path}] does not exist or is not a file.");
     }
+
+    public static function missingRequester(int $ticketId): static
+    {
+        return new static("The Zendesk ticket [{$ticketId}] has no requester.");
+    }
+
+    public static function unusableRecipientEmail(int $ticketId, int $userId): static
+    {
+        return new static("The Zendesk user [{$userId}] on ticket [{$ticketId}] has no usable email address.");
+    }
+
+    public static function retriesCannotBeDisabled(string $factory): static
+    {
+        return new static("Zendesk retries cannot be disabled: the client factory [{$factory}] does not implement ControlsRetries.");
+    }
 }

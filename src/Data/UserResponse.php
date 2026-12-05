@@ -28,4 +28,12 @@ class UserResponse extends Data
         public bool $suspended = false,
         public bool $restricted_agent = true,
     ) {}
+
+    /** Whether the user can act as an agent now: an active, unsuspended agent or admin. */
+    public function isActiveAgent(): bool
+    {
+        return $this->active
+            && ! $this->suspended
+            && in_array($this->role, [UserRoles::Agent->value, UserRoles::Admin->value], true);
+    }
 }

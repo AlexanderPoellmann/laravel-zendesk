@@ -11,6 +11,8 @@ dataset('response operations', [
     'list tickets' => [fn () => zendesk()->listTickets(), 'list tickets', 'tickets'],
     'update ticket' => [fn () => zendesk()->updateTicket(42, ['status' => 'solved']), 'update ticket', 'ticket'],
     'user' => [fn () => zendesk()->createOrUpdateUser('John', 'Doe', 'john@example.com'), 'create or update user', 'user'],
+    'find user' => [fn () => zendesk()->findUser(55), 'find user', 'user'],
+    'current user' => [fn () => zendesk()->currentUser(), 'find current user', 'user'],
     'upload' => [fn () => zendesk()->uploadAttachment(__FILE__, 'text/plain', 'test.txt'), 'upload attachment', 'upload'],
 ]);
 
