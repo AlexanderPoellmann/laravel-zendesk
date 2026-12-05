@@ -4,12 +4,28 @@ use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory as ZendeskC
 use AlexanderPoellmann\LaravelZendesk\Facades\Zendesk as ZendeskFacade;
 use AlexanderPoellmann\LaravelZendesk\Support\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Zendesk;
+use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
+use Illuminate\Support\ServiceProvider;
 use Zendesk\API\HttpClient;
 
 it('registers the package services and facade', function (): void {
     expect(app(ZendeskClientFactoryContract::class))->toBeInstanceOf(ZendeskClientFactory::class)
         ->and(zendesk())->toBeInstanceOf(Zendesk::class)
         ->and(ZendeskFacade::getFacadeRoot())->toBe(zendesk());
+});
+
+it('merges and publishes the package config file', function (): void {
+    config()->set('laravel-zendesk', []);
+
+    (new ZendeskServiceProvider(app()))->register();
+
+    $vendorConfig = realpath(__DIR__.'/../../config/laravel-zendesk.php');
+    $published = collect(ServiceProvider::pathsToPublish(ZendeskServiceProvider::class, 'zendesk-config'))
+        ->mapWithKeys(fn (string $target, string $source): array => [realpath($source) => $target]);
+
+    expect(config('laravel-zendesk'))->toBe(require $vendorConfig)
+        ->and(config('laravel-zendesk.hostname'))->toBe('zendesk.com')
+        ->and($published->all())->toBe([$vendorConfig => config_path('laravel-zendesk.php')]);
 });
 
 it('recreates the service and its clients for a new scope', function (): void {

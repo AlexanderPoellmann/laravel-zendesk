@@ -13,7 +13,7 @@ class ZendeskServiceProvider extends PackageServiceProvider
     {
         $package
             ->name('laravel-zendesk')
-            ->hasConfigFile();
+            ->hasConfigFile('laravel-zendesk');
     }
 
     public function packageRegistered(): void
