@@ -1,5 +1,7 @@
 <?php
 
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
 use AlexanderPoellmann\LaravelZendesk\Facades\Zendesk as ZendeskFacade;
 use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
@@ -51,8 +53,8 @@ it('sends every request through a ZendeskConnection subclass bound as scoped', f
     ZendeskFacade::clearResolvedInstances();
     $this->fakeZendesk([['ticket' => ['id' => 42]], ['request' => ['id' => 7]]]);
 
-    zendesk()->findTicket(42);
-    zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body');
+    zendesk()->tickets()->find(42);
+    zendesk()->requests()->createAnonymous(new AnonymousRequestData(new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body'));
 
     $requests = $this->zendeskRequests();
     expect($requests)->toHaveCount(2)

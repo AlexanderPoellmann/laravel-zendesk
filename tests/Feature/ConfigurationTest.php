@@ -1,5 +1,7 @@
 <?php
 
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -17,7 +19,7 @@ it('uses the default port of the scheme when no port is set', function (string $
     config()->set('laravel-zendesk.port', null);
     Http::fake(['*/api/v2/*' => Http::response(['ticket' => ['id' => 42]])]);
 
-    zendesk()->findTicket(42);
+    zendesk()->tickets()->find(42);
 
     Http::assertSent(fn (Request $request): bool => $request->url() === "{$origin}/api/v2/tickets/42.json"
         && $request->toPsrRequest()->getUri()->getPort() === null);
@@ -36,7 +38,7 @@ it('does not read services.zendesk', function (): void {
     ]);
     Http::fake();
 
-    expect(fn () => zendesk()->findTicket(42))
+    expect(fn () => zendesk()->tickets()->find(42))
         ->toThrow(ConfigurationException::class, 'Missing Zendesk configuration value [laravel-zendesk.subdomain]. Set ZENDESK_SUBDOMAIN.');
     Http::assertNothingSent();
 });
@@ -50,8 +52,8 @@ it('never sends credentials on an anonymous request after an authenticated one',
 
     $this->fakeZendesk([['ticket' => ['id' => 42]], ['request' => ['id' => 99]]]);
 
-    zendesk()->findTicket(42);
-    zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body');
+    zendesk()->tickets()->find(42);
+    zendesk()->requests()->createAnonymous(new AnonymousRequestData(new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body'));
 
     [$authenticated, $anonymous] = $this->zendeskRequests();
     expect($authenticated->header('Authorization'))->toBe([$authorization])

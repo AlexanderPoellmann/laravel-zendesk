@@ -2,7 +2,7 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
-use AlexanderPoellmann\LaravelZendesk\Enums\Priorities;
+use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
 
 /**
  * @see https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#json-format
@@ -16,12 +16,17 @@ class TicketData
     public function __construct(
         public string $subject,
         public string $body,
-        public Priorities $priority = Priorities::Normal,
+        public ?Priority $priority = null,
         public array $uploads = [],
         public array $additionalAttributes = [],
     ) {}
 
-    /** @return array<string, mixed> */
+    /**
+     * Without a priority, the `priority` key is left out; a `priority` in additionalAttributes
+     * is then sent as given.
+     *
+     * @return array<string, mixed>
+     */
     public function toPayload(): array
     {
         $comment = array_replace($this->additionalAttributes['comment'] ?? [], ['body' => $this->body]);
@@ -30,10 +35,15 @@ class TicketData
             $comment['uploads'] = $this->uploads;
         }
 
-        return array_replace($this->additionalAttributes, [
+        $payload = [
             'subject' => $this->subject,
             'comment' => $comment,
-            'priority' => $this->priority->value,
-        ]);
+        ];
+
+        if ($this->priority !== null) {
+            $payload['priority'] = $this->priority->value;
+        }
+
+        return array_replace($this->additionalAttributes, $payload);
     }
 }

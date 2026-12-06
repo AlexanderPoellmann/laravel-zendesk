@@ -2,7 +2,7 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
-use AlexanderPoellmann\LaravelZendesk\Enums\Priorities;
+use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
 
 /**
  * @see https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/#json-format
@@ -19,7 +19,7 @@ class AnonymousRequestData
         public ?string $recipientEmailAddress,
         public string $subject,
         public string $body,
-        public Priorities $priority = Priorities::Normal,
+        public ?Priority $priority = null,
         public array $uploads = [],
         public array $customFields = [],
         public ?int $ticketFormId = null,
@@ -27,7 +27,12 @@ class AnonymousRequestData
         public array $additionalAttributes = [],
     ) {}
 
-    /** @return array<string, mixed> */
+    /**
+     * A null priority and a null or empty recipient are left out; a `priority` in
+     * additionalAttributes is then sent as given.
+     *
+     * @return array<string, mixed>
+     */
     public function toPayload(): array
     {
         $comment = array_replace($this->additionalAttributes['comment'] ?? [], ['body' => $this->body]);
@@ -40,8 +45,11 @@ class AnonymousRequestData
             'requester' => $this->requester->toPayload(),
             'subject' => $this->subject,
             'comment' => $comment,
-            'priority' => $this->priority->value,
         ];
+
+        if ($this->priority !== null) {
+            $payload['priority'] = $this->priority->value;
+        }
 
         if ($this->recipientEmailAddress !== null && $this->recipientEmailAddress !== '') {
             $payload['recipient'] = $this->recipientEmailAddress;

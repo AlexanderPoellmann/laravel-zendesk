@@ -24,13 +24,25 @@ use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\UploadResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\UserData;
 use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
-use AlexanderPoellmann\LaravelZendesk\Enums\Priorities;
-use AlexanderPoellmann\LaravelZendesk\Enums\UserRoles;
+use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
+use AlexanderPoellmann\LaravelZendesk\Enums\UserRole;
 use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
+use AlexanderPoellmann\LaravelZendesk\Resources\Requests;
+use AlexanderPoellmann\LaravelZendesk\Resources\Tickets;
+use AlexanderPoellmann\LaravelZendesk\Resources\Uploads;
+use AlexanderPoellmann\LaravelZendesk\Resources\Users;
+use AlexanderPoellmann\LaravelZendesk\Support\Deprecations;
 use Closure;
 use Illuminate\Http\Client\PendingRequest;
+use InvalidArgumentException;
 
+/**
+ * The package's entry point: `zendesk()`, the `Zendesk` facade or an injected instance.
+ *
+ * The container binds it as scoped, so Octane and queue workers get one instance per request
+ * or job. The resource objects it returns hold nothing but the actions they delegate to.
+ */
 class Zendesk
 {
     public function __construct(
@@ -75,161 +87,45 @@ class Zendesk
         return $this->connection->anonymous();
     }
 
+    /** Authenticated ticket operations: create, find, list, update and delete. */
+    public function tickets(): Tickets
+    {
+        return new Tickets(
+            createTicketAction: $this->createTicketAction,
+            findTicketAction: $this->findTicketAction,
+            listTicketsAction: $this->listTicketsAction,
+            updateTicketAction: $this->updateTicketAction,
+            deleteTicketAction: $this->deleteTicketAction,
+        );
+    }
+
+    /** Authenticated user operations: create or update, find and the current user. */
+    public function users(): Users
+    {
+        return new Users(
+            createOrUpdateUserAction: $this->createOrUpdateUserAction,
+            findUserAction: $this->findUserAction,
+            findCurrentUserAction: $this->findCurrentUserAction,
+        );
+    }
+
+    /** End-user requests, such as an anonymous request from a contact form. */
+    public function requests(): Requests
+    {
+        return new Requests(createAnonymousRequestAction: $this->createAnonymousRequestAction);
+    }
+
+    /** Attachment uploads, with or without credentials. */
+    public function uploads(): Uploads
+    {
+        return new Uploads(uploadAttachmentAction: $this->uploadAttachmentAction);
+    }
+
     /**
-     * Create a user, or update the user Zendesk finds by this email address.
+     * Operations on one ticket; creating the object sends no request.
      *
-     * The role is sent only when given, so an existing user's role is never
-     * changed by accident. Zendesk creates a new user as an end user when no
-     * role is sent.
+     * @throws InvalidArgumentException for an ID below 1.
      */
-    public function createOrUpdateUser(
-        string $firstName,
-        string $lastName,
-        string $email,
-        ?UserRoles $role = null,
-        ?string $phone = null,
-    ): UserResponse {
-        return $this->createOrUpdateUserAction->execute(new UserData(
-            firstName: $firstName,
-            lastName: $lastName,
-            email: $email,
-            phone: $phone,
-            role: $role,
-        ));
-    }
-
-    /**
-     * Upload an attachment without authentication.
-     *
-     * This is intentionally the default for backwards compatibility and for
-     * contact-form flows. Use uploadAuthenticatedAttachment() in backends that
-     * require agent authentication for uploads.
-     */
-    public function uploadAttachment(
-        string $filePath,
-        string $mimeType,
-        string $fileName,
-    ): UploadResponse {
-        return $this->uploadAttachmentAction->execute(new AttachmentData(
-            filePath: $filePath,
-            mimeType: $mimeType,
-            fileName: $fileName,
-        ));
-    }
-
-    public function uploadAnonymousAttachment(
-        string $filePath,
-        string $mimeType,
-        string $fileName,
-    ): UploadResponse {
-        return $this->uploadAttachment($filePath, $mimeType, $fileName);
-    }
-
-    public function uploadAuthenticatedAttachment(
-        string $filePath,
-        string $mimeType,
-        string $fileName,
-    ): UploadResponse {
-        return $this->uploadAttachmentAction->execute(new AttachmentData(
-            filePath: $filePath,
-            mimeType: $mimeType,
-            fileName: $fileName,
-        ), authenticated: true);
-    }
-
-    /**
-     * @param  array<int, string>  $uploads
-     * @param  array<string, mixed>  $additionalAttributes
-     */
-    public function createTicket(
-        string $subject,
-        string $body,
-        Priorities $priority = Priorities::Normal,
-        array $uploads = [],
-        array $additionalAttributes = [],
-    ): TicketResponse {
-        return $this->createTicketAction->execute(new TicketData(
-            subject: $subject,
-            body: $body,
-            priority: $priority,
-            uploads: $uploads,
-            additionalAttributes: $additionalAttributes,
-        ));
-    }
-
-    public function createTicketFromData(TicketData $data): TicketResponse
-    {
-        return $this->createTicketAction->execute($data);
-    }
-
-    /**
-     * @param  array<int, string>  $uploads
-     * @param  array<int, array{id: int, value: mixed}>  $customFields
-     * @param  array<string, mixed>  $additionalAttributes
-     */
-    public function createAnonymousRequest(
-        string $firstName,
-        string $lastName,
-        string $email,
-        string $recipientEmailAddress,
-        string $subject,
-        string $body,
-        Priorities $priority = Priorities::Normal,
-        array $uploads = [],
-        ?string $locale = null,
-        array $customFields = [],
-        ?int $ticketFormId = null,
-        ?string $type = null,
-        array $additionalAttributes = [],
-    ): RequestResponse {
-        return $this->createAnonymousRequestAction->execute(new AnonymousRequestData(
-            requester: new AnonymousRequesterData(
-                firstName: $firstName,
-                lastName: $lastName,
-                email: $email,
-                locale: $locale,
-            ),
-            recipientEmailAddress: $recipientEmailAddress,
-            subject: $subject,
-            body: $body,
-            priority: $priority,
-            uploads: $uploads,
-            customFields: $customFields,
-            ticketFormId: $ticketFormId,
-            type: $type,
-            additionalAttributes: $additionalAttributes,
-        ));
-    }
-
-    public function createAnonymousRequestFromData(AnonymousRequestData $data): RequestResponse
-    {
-        return $this->createAnonymousRequestAction->execute($data);
-    }
-
-    /** @param  array<string, mixed>  $query */
-    public function findTicket(int $ticketId, array $query = []): TicketResponse
-    {
-        return $this->findTicketAction->execute($ticketId, $query);
-    }
-
-    /** @param  array<string, mixed>  $query */
-    public function listTickets(array $query = []): TicketListResponse
-    {
-        return $this->listTicketsAction->execute($query);
-    }
-
-    /** @param  array<string, mixed>  $attributes */
-    public function updateTicket(int $ticketId, array $attributes): TicketResponse
-    {
-        return $this->updateTicketAction->execute($ticketId, $attributes);
-    }
-
-    public function deleteTicket(int $ticketId): void
-    {
-        $this->deleteTicketAction->execute($ticketId);
-    }
-
-    /** Operations on one ticket; creating the object sends no request. */
     public function ticket(int $ticketId): ZendeskTicket
     {
         return new ZendeskTicket(
@@ -240,17 +136,6 @@ class Zendesk
             findTicketRecipientsAction: $this->findTicketRecipientsAction,
             findTicketCommentAction: $this->findTicketCommentAction,
         );
-    }
-
-    public function findUser(int $userId): UserResponse
-    {
-        return $this->findUserAction->execute($userId);
-    }
-
-    /** The user the authenticated client acts as. */
-    public function currentUser(): UserResponse
-    {
-        return $this->findCurrentUserAction->execute();
     }
 
     /**
@@ -274,5 +159,211 @@ class Zendesk
     public function withoutRetries(Closure $callback): mixed
     {
         return $this->runner->withoutRetries(fn (): mixed => $callback($this));
+    }
+
+    /**
+     * @param  array<int, string>  $uploads
+     * @param  array<string, mixed>  $additionalAttributes
+     *
+     * @deprecated Use tickets()->create() with a TicketData instead.
+     */
+    public function createTicket(
+        string $subject,
+        string $body,
+        ?Priority $priority = null,
+        array $uploads = [],
+        array $additionalAttributes = [],
+    ): TicketResponse {
+        $this->deprecated(__FUNCTION__, 'tickets()->create()');
+
+        return $this->tickets()->create(new TicketData(
+            subject: $subject,
+            body: $body,
+            priority: $priority,
+            uploads: $uploads,
+            additionalAttributes: $additionalAttributes,
+        ));
+    }
+
+    /** @deprecated Use tickets()->create() instead. */
+    public function createTicketFromData(TicketData $data): TicketResponse
+    {
+        $this->deprecated(__FUNCTION__, 'tickets()->create()');
+
+        return $this->tickets()->create($data);
+    }
+
+    /**
+     * @param  array<string, mixed>  $query
+     *
+     * @deprecated Use tickets()->find() instead.
+     */
+    public function findTicket(int $ticketId, array $query = []): TicketResponse
+    {
+        $this->deprecated(__FUNCTION__, 'tickets()->find()');
+
+        return $this->tickets()->find($ticketId, $query);
+    }
+
+    /**
+     * @param  array<string, mixed>  $query
+     *
+     * @deprecated Use tickets()->list() instead.
+     */
+    public function listTickets(array $query = []): TicketListResponse
+    {
+        $this->deprecated(__FUNCTION__, 'tickets()->list()');
+
+        return $this->tickets()->list($query);
+    }
+
+    /**
+     * @param  array<string, mixed>  $attributes
+     *
+     * @deprecated Use tickets()->update() instead.
+     */
+    public function updateTicket(int $ticketId, array $attributes): TicketResponse
+    {
+        $this->deprecated(__FUNCTION__, 'tickets()->update()');
+
+        return $this->tickets()->update($ticketId, $attributes);
+    }
+
+    /** @deprecated Use tickets()->delete() instead. */
+    public function deleteTicket(int $ticketId): void
+    {
+        $this->deprecated(__FUNCTION__, 'tickets()->delete()');
+
+        $this->tickets()->delete($ticketId);
+    }
+
+    /**
+     * A null recipient is left out of the request.
+     *
+     * @param  array<int, string>  $uploads
+     * @param  array<int, array{id: int, value: mixed}>  $customFields
+     * @param  array<string, mixed>  $additionalAttributes
+     *
+     * @deprecated Use requests()->createAnonymous() with an AnonymousRequestData instead.
+     */
+    public function createAnonymousRequest(
+        string $firstName,
+        string $lastName,
+        string $email,
+        ?string $recipientEmailAddress,
+        string $subject,
+        string $body,
+        ?Priority $priority = null,
+        array $uploads = [],
+        ?string $locale = null,
+        array $customFields = [],
+        ?int $ticketFormId = null,
+        ?string $type = null,
+        array $additionalAttributes = [],
+    ): RequestResponse {
+        $this->deprecated(__FUNCTION__, 'requests()->createAnonymous()');
+
+        return $this->requests()->createAnonymous(new AnonymousRequestData(
+            requester: new AnonymousRequesterData(
+                firstName: $firstName,
+                lastName: $lastName,
+                email: $email,
+                locale: $locale,
+            ),
+            recipientEmailAddress: $recipientEmailAddress,
+            subject: $subject,
+            body: $body,
+            priority: $priority,
+            uploads: $uploads,
+            customFields: $customFields,
+            ticketFormId: $ticketFormId,
+            type: $type,
+            additionalAttributes: $additionalAttributes,
+        ));
+    }
+
+    /** @deprecated Use requests()->createAnonymous() instead. */
+    public function createAnonymousRequestFromData(AnonymousRequestData $data): RequestResponse
+    {
+        $this->deprecated(__FUNCTION__, 'requests()->createAnonymous()');
+
+        return $this->requests()->createAnonymous($data);
+    }
+
+    /** @deprecated Use users()->createOrUpdate() with a UserData instead. */
+    public function createOrUpdateUser(
+        string $firstName,
+        string $lastName,
+        string $email,
+        ?UserRole $role = null,
+        ?string $phone = null,
+    ): UserResponse {
+        $this->deprecated(__FUNCTION__, 'users()->createOrUpdate()');
+
+        return $this->users()->createOrUpdate(new UserData(
+            firstName: $firstName,
+            lastName: $lastName,
+            email: $email,
+            phone: $phone,
+            role: $role,
+        ));
+    }
+
+    /** @deprecated Use users()->find() instead. */
+    public function findUser(int $userId): UserResponse
+    {
+        $this->deprecated(__FUNCTION__, 'users()->find()');
+
+        return $this->users()->find($userId);
+    }
+
+    /** @deprecated Use users()->me() instead. */
+    public function currentUser(): UserResponse
+    {
+        $this->deprecated(__FUNCTION__, 'users()->me()');
+
+        return $this->users()->me();
+    }
+
+    /** @deprecated Use uploads()->createAnonymous() with an AttachmentData instead. */
+    public function uploadAttachment(
+        string $filePath,
+        string $mimeType,
+        string $fileName,
+    ): UploadResponse {
+        $this->deprecated(__FUNCTION__, 'uploads()->createAnonymous()');
+
+        return $this->uploads()->createAnonymous(new AttachmentData($filePath, $mimeType, $fileName));
+    }
+
+    /** @deprecated Use uploads()->createAnonymous() with an AttachmentData instead. */
+    public function uploadAnonymousAttachment(
+        string $filePath,
+        string $mimeType,
+        string $fileName,
+    ): UploadResponse {
+        $this->deprecated(__FUNCTION__, 'uploads()->createAnonymous()');
+
+        return $this->uploads()->createAnonymous(new AttachmentData($filePath, $mimeType, $fileName));
+    }
+
+    /** @deprecated Use uploads()->create() with an AttachmentData instead. */
+    public function uploadAuthenticatedAttachment(
+        string $filePath,
+        string $mimeType,
+        string $fileName,
+    ): UploadResponse {
+        $this->deprecated(__FUNCTION__, 'uploads()->create()');
+
+        return $this->uploads()->create(new AttachmentData($filePath, $mimeType, $fileName));
+    }
+
+    /** One E_USER_DEPRECATED per process for each deprecated method. */
+    private function deprecated(string $method, string $replacement): void
+    {
+        Deprecations::triggerOnce(
+            self::class.'::'.$method,
+            sprintf('%s::%s() is deprecated; use %s instead.', self::class, $method, $replacement),
+        );
     }
 }

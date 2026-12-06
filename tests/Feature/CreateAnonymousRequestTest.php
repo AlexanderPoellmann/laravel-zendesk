@@ -2,13 +2,14 @@
 
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
+use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use AlexanderPoellmann\LaravelZendesk\Facades\Zendesk;
 
 it('preserves additional comment attributes on anonymous requests', function (): void {
     $this->fakeZendesk([['request' => ['id' => 99]]]);
 
-    zendesk()->createAnonymousRequestFromData(new AnonymousRequestData(
+    zendesk()->requests()->createAnonymous(new AnonymousRequestData(
         requester: new AnonymousRequesterData('John', 'Doe', 'john@example.com'),
         recipientEmailAddress: null,
         subject: 'Help',
@@ -27,16 +28,13 @@ it('creates an anonymous request without credentials', function (): void {
     config()->set('laravel-zendesk.token', null);
     $this->fakeZendesk([['request' => ['id' => 99, 'status' => 'new']]]);
 
-    $response = Zendesk::createAnonymousRequest(
-        firstName: 'John',
-        lastName: 'Doe',
-        email: 'john@example.com',
+    $response = Zendesk::requests()->createAnonymous(new AnonymousRequestData(
+        requester: new AnonymousRequesterData(firstName: 'John', lastName: 'Doe', email: 'john@example.com', locale: 'de-AT'),
         recipientEmailAddress: 'support@example.com',
         subject: 'Help',
         body: 'Body',
         uploads: ['token'],
-        locale: 'de-AT',
-    );
+    ));
 
     expect($response->id)->toBe(99)->and($response->status)->toBe('new');
     $this->assertZendeskRequest('POST', 'requests.json', authenticated: false, payload: [
@@ -44,7 +42,6 @@ it('creates an anonymous request without credentials', function (): void {
             'requester' => ['name' => 'Doe, John', 'email' => 'john@example.com', 'locale' => 'de-AT'],
             'subject' => 'Help',
             'comment' => ['body' => 'Body', 'uploads' => ['token']],
-            'priority' => 'normal',
             'recipient' => 'support@example.com',
         ],
     ]);
@@ -53,7 +50,7 @@ it('creates an anonymous request without credentials', function (): void {
 it('accepts an anonymous request data object with optional fields omitted', function (): void {
     $this->fakeZendesk([['request' => ['id' => 99]]]);
 
-    $response = zendesk()->createAnonymousRequestFromData(new AnonymousRequestData(
+    $response = zendesk()->requests()->createAnonymous(new AnonymousRequestData(
         requester: new AnonymousRequesterData('John', 'Doe', 'john@example.com'),
         recipientEmailAddress: null,
         subject: 'Help',
@@ -66,7 +63,40 @@ it('accepts an anonymous request data object with optional fields omitted', func
             'requester' => ['name' => 'Doe, John', 'email' => 'john@example.com'],
             'subject' => 'Help',
             'comment' => ['body' => 'Body'],
-            'priority' => 'normal',
+        ],
+    ]);
+});
+
+it('sends the priority it is given', function (Priority $priority): void {
+    $this->fakeZendesk([['request' => ['id' => 99]]]);
+
+    zendesk()->requests()->createAnonymous(new AnonymousRequestData(
+        new AnonymousRequesterData('John', 'Doe', 'john@example.com'), null, 'Help', 'Body', $priority,
+    ));
+
+    $this->assertZendeskRequest('POST', 'requests.json', authenticated: false, payload: [
+        'request' => [
+            'requester' => ['name' => 'Doe, John', 'email' => 'john@example.com'],
+            'subject' => 'Help',
+            'comment' => ['body' => 'Body'],
+            'priority' => $priority->value,
+        ],
+    ]);
+})->with(Priority::cases());
+
+it('sends a requester full name as given', function (): void {
+    $this->fakeZendesk([['request' => ['id' => 99]]]);
+
+    zendesk()->requests()->createAnonymous(new AnonymousRequestData(
+        new AnonymousRequesterData(email: 'john@example.com', name: 'John Doe'), 'support@example.com', 'Help', 'Body',
+    ));
+
+    $this->assertZendeskRequest('POST', 'requests.json', authenticated: false, payload: [
+        'request' => [
+            'requester' => ['name' => 'John Doe', 'email' => 'john@example.com'],
+            'subject' => 'Help',
+            'comment' => ['body' => 'Body'],
+            'recipient' => 'support@example.com',
         ],
     ]);
 });
@@ -75,7 +105,9 @@ it('reports a response without a request object with its body', function (): voi
     // Zendesk does not document the response for a request it suspends; it may lack "request".
     $this->fakeZendesk([['suspended_ticket' => ['id' => 7]]]);
 
-    $exception = $this->thrownBy(fn () => zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'));
+    $exception = $this->thrownBy(fn () => zendesk()->requests()->createAnonymous(new AnonymousRequestData(
+        new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body',
+    )));
 
     expect($exception)->toBeInstanceOf(UnexpectedResponseException::class)
         ->and($exception->operation())->toBe('create anonymous request')

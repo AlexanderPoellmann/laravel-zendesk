@@ -3,7 +3,7 @@
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
 use AlexanderPoellmann\LaravelZendesk\Data\Concerns\KeepsRawPayload;
-use AlexanderPoellmann\LaravelZendesk\Enums\UserRoles;
+use AlexanderPoellmann\LaravelZendesk\Enums\UserRole;
 use Spatie\LaravelData\Data;
 
 /**
@@ -47,6 +47,6 @@ class UserResponse extends Data
     {
         return $this->active === true
             && $this->suspended !== true
-            && in_array($this->role, [UserRoles::Agent->value, UserRoles::Admin->value], true);
+            && in_array($this->role, [UserRole::Agent->value, UserRole::Admin->value], true);
     }
 }

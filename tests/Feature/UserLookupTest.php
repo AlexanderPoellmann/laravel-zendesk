@@ -5,7 +5,7 @@ use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
 it('finds a user by ID', function (): void {
     $this->fakeZendesk([['user' => ['id' => 55, 'role' => 'agent', 'active' => true]]]);
 
-    $user = zendesk()->findUser(55);
+    $user = zendesk()->users()->find(55);
 
     expect($user->id)->toBe(55)->and($user->role)->toBe('agent');
     $this->assertZendeskRequest('GET', 'users/55.json');
@@ -14,7 +14,7 @@ it('finds a user by ID', function (): void {
 it('finds the user the authenticated client acts as', function (): void {
     $this->fakeZendesk([['user' => ['id' => 77, 'role' => 'admin', 'active' => true]]]);
 
-    expect(zendesk()->currentUser()->isActiveAgent())->toBeTrue();
+    expect(zendesk()->users()->me()->isActiveAgent())->toBeTrue();
     $this->assertZendeskRequest('GET', 'users/me.json');
 });
 
@@ -35,7 +35,7 @@ it('tells whether a user can act as an agent', function (array $attributes, bool
 it('treats a current user without role or active flag as no active agent', function (): void {
     $this->fakeZendesk([['user' => ['id' => 77]]]);
 
-    $user = zendesk()->currentUser();
+    $user = zendesk()->users()->me();
 
     expect($user->role)->toBeNull()
         ->and($user->active)->toBeNull()

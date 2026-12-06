@@ -1,5 +1,8 @@
 <?php
 
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
+use AlexanderPoellmann\LaravelZendesk\Data\AttachmentData;
 use AlexanderPoellmann\LaravelZendesk\Data\AttachmentResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\CommentResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\RequestResponse;
@@ -18,17 +21,17 @@ it('keeps the payload of every operation as raw()', function (Closure $operation
         ->and(json_decode($data->toJson(), true))->not->toHaveKey('raw')
         ->and($data->toJson())->not->toContain('custom_field_zendesk_added');
 })->with([
-    'ticket' => [fn () => zendesk()->findTicket(42), ['id' => 42, 'custom_field_zendesk_added' => 'x'], 'ticket'],
-    'request' => [fn () => zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'), ['id' => 7, 'custom_field_zendesk_added' => 'x'], 'request'],
-    'user' => [fn () => zendesk()->findUser(55), ['id' => 55, 'custom_field_zendesk_added' => 'x'], 'user'],
-    'upload' => [fn () => zendesk()->uploadAttachment(__FILE__, 'text/plain', 'test.php'), ['token' => 't', 'expires_at' => 'e', 'attachments' => [], 'custom_field_zendesk_added' => 'x'], 'upload'],
+    'ticket' => [fn () => zendesk()->tickets()->find(42), ['id' => 42, 'custom_field_zendesk_added' => 'x'], 'ticket'],
+    'request' => [fn () => zendesk()->requests()->createAnonymous(new AnonymousRequestData(new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body')), ['id' => 7, 'custom_field_zendesk_added' => 'x'], 'request'],
+    'user' => [fn () => zendesk()->users()->find(55), ['id' => 55, 'custom_field_zendesk_added' => 'x'], 'user'],
+    'upload' => [fn () => zendesk()->uploads()->createAnonymous(new AttachmentData(__FILE__, 'text/plain', 'test.php')), ['token' => 't', 'expires_at' => 'e', 'attachments' => [], 'custom_field_zendesk_added' => 'x'], 'upload'],
 ]);
 
 it('keeps the whole list response as raw() and each ticket as its own', function (): void {
     $payload = ['tickets' => [['id' => 1, 'extra' => 'a'], ['id' => 2]], 'next_page' => null, 'count' => 2, 'end_of_stream' => true];
     $this->fakeZendesk([$payload]);
 
-    $list = zendesk()->listTickets();
+    $list = zendesk()->tickets()->list();
 
     expect($list->raw())->toBe($payload)
         ->and($list->tickets[0]->raw())->toBe(['id' => 1, 'extra' => 'a'])

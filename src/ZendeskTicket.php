@@ -10,6 +10,7 @@ use AlexanderPoellmann\LaravelZendesk\Actions\UpdateTicket;
 use AlexanderPoellmann\LaravelZendesk\Data\CommentResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketRecipients;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
+use AlexanderPoellmann\LaravelZendesk\Support\Ids;
 use InvalidArgumentException;
 
 /**
@@ -28,9 +29,7 @@ class ZendeskTicket
         private FindTicketRecipients $findTicketRecipientsAction,
         private FindTicketComment $findTicketCommentAction,
     ) {
-        if ($id < 1) {
-            throw new InvalidArgumentException("A Zendesk ticket ID must be positive, [{$id}] given.");
-        }
+        Ids::assertPositive($id, 'ticket');
     }
 
     /** @param  array<string, mixed>  $query */

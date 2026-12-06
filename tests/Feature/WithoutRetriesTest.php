@@ -1,5 +1,10 @@
 <?php
 
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
+use AlexanderPoellmann\LaravelZendesk\Data\AttachmentData;
+use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
+use AlexanderPoellmann\LaravelZendesk\Data\UserData;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ApiException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
 use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
@@ -32,20 +37,20 @@ function anyWriteResponse(): array
 function writeOperations(): array
 {
     return [
-        'create ticket' => [fn (Zendesk $zendesk) => $zendesk->createTicket('Help', 'Body'), 'POST', 'tickets.json'],
-        'update ticket' => [fn (Zendesk $zendesk) => $zendesk->updateTicket(42, ['status' => 'pending']), 'PUT', 'tickets/42.json'],
-        'delete ticket' => [fn (Zendesk $zendesk) => $zendesk->deleteTicket(42), 'DELETE', 'tickets/42.json'],
-        'anonymous request' => [fn (Zendesk $zendesk) => $zendesk->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'), 'POST', 'requests.json'],
-        'create or update user' => [fn (Zendesk $zendesk) => $zendesk->createOrUpdateUser('John', 'Doe', 'john@example.com'), 'POST', 'users/create_or_update.json'],
-        'anonymous upload' => [fn (Zendesk $zendesk, string $file) => $zendesk->uploadAttachment($file, 'text/plain', 'report.txt'), 'POST', 'uploads.json'],
-        'authenticated upload' => [fn (Zendesk $zendesk, string $file) => $zendesk->uploadAuthenticatedAttachment($file, 'text/plain', 'report.txt'), 'POST', 'uploads.json'],
+        'create ticket' => [fn (Zendesk $zendesk) => $zendesk->tickets()->create(new TicketData('Help', 'Body')), 'POST', 'tickets.json'],
+        'update ticket' => [fn (Zendesk $zendesk) => $zendesk->tickets()->update(42, ['status' => 'pending']), 'PUT', 'tickets/42.json'],
+        'delete ticket' => [fn (Zendesk $zendesk) => $zendesk->tickets()->delete(42), 'DELETE', 'tickets/42.json'],
+        'anonymous request' => [fn (Zendesk $zendesk) => $zendesk->requests()->createAnonymous(new AnonymousRequestData(new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body')), 'POST', 'requests.json'],
+        'create or update user' => [fn (Zendesk $zendesk) => $zendesk->users()->createOrUpdate(new UserData('John', 'Doe', 'john@example.com')), 'POST', 'users/create_or_update.json'],
+        'anonymous upload' => [fn (Zendesk $zendesk, string $file) => $zendesk->uploads()->createAnonymous(new AttachmentData($file, 'text/plain', 'report.txt')), 'POST', 'uploads.json'],
+        'authenticated upload' => [fn (Zendesk $zendesk, string $file) => $zendesk->uploads()->create(new AttachmentData($file, 'text/plain', 'report.txt')), 'POST', 'uploads.json'],
     ];
 }
 
 it('retries a read after a lost response', function (): void {
     $this->fakeZendesk([lostResponse(), ['ticket' => ['id' => 42]]]);
 
-    expect(zendesk()->findTicket(42)->id)->toBe(42)
+    expect(zendesk()->tickets()->find(42)->id)->toBe(42)
         ->and($this->zendeskRequests())->toHaveCount(2);
 });
 
@@ -69,28 +74,28 @@ it('sends a write only once after a lost response', function (Closure $operation
 it('retries a read after a retryable status code', function (int $status): void {
     $this->fakeZendesk([Http::response(null, $status), ['ticket' => ['id' => 42]]]);
 
-    expect(zendesk()->findTicket(42)->id)->toBe(42)
+    expect(zendesk()->tickets()->find(42)->id)->toBe(42)
         ->and($this->zendeskRequests())->toHaveCount(2);
 })->with([408, 429, 500, 503, 504]);
 
 it('does not retry a write after a retryable status code', function (int $status): void {
     $this->fakeZendesk([Http::response(null, $status), ['ticket' => ['id' => 42]]]);
 
-    expect(fn () => zendesk()->createTicket('Help', 'Body'))->toThrow(ApiException::class);
+    expect(fn () => zendesk()->tickets()->create(new TicketData('Help', 'Body')))->toThrow(ApiException::class);
     expect($this->zendeskRequests())->toHaveCount(1);
 })->with([408, 429, 500, 503, 504]);
 
 it('does not retry a read after another error status code', function (int $status): void {
     $this->fakeZendesk([Http::response(null, $status), ['ticket' => ['id' => 42]]]);
 
-    expect(fn () => zendesk()->findTicket(42))->toThrow(ApiException::class);
+    expect(fn () => zendesk()->tickets()->find(42))->toThrow(ApiException::class);
     expect($this->zendeskRequests())->toHaveCount(1);
 })->with([400, 404, 419, 422]);
 
 it('does not retry a read inside withoutRetries', function (): void {
     $this->fakeZendesk([lostResponse(), ['ticket' => ['id' => 42]]]);
 
-    expect(fn () => zendesk()->withoutRetries(fn (Zendesk $zendesk) => $zendesk->findTicket(42)))
+    expect(fn () => zendesk()->withoutRetries(fn (Zendesk $zendesk) => $zendesk->tickets()->find(42)))
         ->toThrow(ConnectionException::class);
     expect($this->zendeskRequests())->toHaveCount(1);
 });
@@ -103,8 +108,8 @@ it('sends a state-changing request only once inside withoutRetries', function (C
     expect($requests)->toHaveCount(1)
         ->and($requests[0]->toPsrRequest()->getUri()->getPath())->toBe("/api/v2/{$path}");
 })->with([
-    'authenticated ticket' => [fn (Zendesk $zendesk) => $zendesk->createTicket('Help', 'Body'), 'tickets.json'],
-    'anonymous request' => [fn (Zendesk $zendesk) => $zendesk->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'), 'requests.json'],
+    'authenticated ticket' => [fn (Zendesk $zendesk) => $zendesk->tickets()->create(new TicketData('Help', 'Body')), 'tickets.json'],
+    'anonymous request' => [fn (Zendesk $zendesk) => $zendesk->requests()->createAnonymous(new AnonymousRequestData(new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body')), 'requests.json'],
 ]);
 
 it('passes the Zendesk instance to the callback', function (): void {
@@ -118,15 +123,15 @@ it('returns the result and restores retries afterwards', function (bool $callbac
 
     if ($callbackThrows) {
         expect(fn () => zendesk()->withoutRetries(function (): never {
-            zendesk()->findTicket(41);
+            zendesk()->tickets()->find(41);
 
             throw new RuntimeException('Callback failed');
         }))->toThrow(RuntimeException::class, 'Callback failed');
     } else {
-        expect(zendesk()->withoutRetries(fn () => zendesk()->findTicket(41)->id))->toBe(41);
+        expect(zendesk()->withoutRetries(fn () => zendesk()->tickets()->find(41)->id))->toBe(41);
     }
 
-    expect(zendesk()->findTicket(42)->id)->toBe(42)
+    expect(zendesk()->tickets()->find(42)->id)->toBe(42)
         ->and($this->zendeskRequests())->toHaveCount(3);
 })->with(['callback returns' => false, 'callback throws' => true]);
 
@@ -135,7 +140,7 @@ it('keeps retries off in nested calls until the outer call ends', function (): v
 
     expect(fn () => zendesk()->withoutRetries(function (): void {
         zendesk()->withoutRetries(fn () => null);
-        zendesk()->findTicket(42);
+        zendesk()->tickets()->find(42);
     }))->toThrow(ConnectionException::class);
     expect($this->zendeskRequests())->toHaveCount(1);
 });
@@ -145,7 +150,7 @@ it('works without authenticated credentials', function (): void {
     $this->fakeZendesk([lostResponse(), ['request' => ['id' => 42]]]);
 
     expect(fn () => zendesk()->withoutRetries(
-        fn () => zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'),
+        fn () => zendesk()->requests()->createAnonymous(new AnonymousRequestData(new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body')),
     ))->toThrow(ConnectionException::class, 'create anonymous request');
     expect($this->zendeskRequests())->toHaveCount(1);
 });

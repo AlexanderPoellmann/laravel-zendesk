@@ -1,5 +1,6 @@
 <?php
 
+use AlexanderPoellmann\LaravelZendesk\Data\AttachmentData;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
 use Illuminate\Support\Facades\Http;
 
@@ -13,7 +14,7 @@ it('uploads the file contents with its MIME type using the requested authenticat
     ]]]);
 
     try {
-        $response = zendesk()->{$method}($path, 'text/plain', 'contact form.txt');
+        $response = zendesk()->uploads()->{$method}(new AttachmentData($path, 'text/plain', 'contact form.txt'));
     } finally {
         unlink($path);
     }
@@ -25,23 +26,22 @@ it('uploads the file contents with its MIME type using the requested authenticat
         ->and($request->header('Content-Type'))->toBe(['text/plain'])
         ->and($request->toPsrRequest()->getUri()->getQuery())->toBe('filename=contact%20form.txt');
 })->with([
-    'legacy anonymous alias' => ['uploadAttachment', false],
-    'explicit anonymous upload' => ['uploadAnonymousAttachment', false],
-    'authenticated upload' => ['uploadAuthenticatedAttachment', true],
+    'anonymous upload' => ['createAnonymous', false],
+    'authenticated upload' => ['create', true],
 ]);
 
 it('sends the type v0.2 sent when no MIME type is given', function (): void {
     $this->fakeZendesk([['upload' => ['token' => 'upload-token', 'expires_at' => '2026-09-26T00:00:00Z', 'attachments' => []]]]);
 
-    zendesk()->uploadAttachment(__FILE__, ' ', 'test.php');
+    zendesk()->uploads()->createAnonymous(new AttachmentData(__FILE__, ' ', 'test.php'));
 
     expect($this->assertZendeskRequest('POST', 'uploads.json', authenticated: false)->header('Content-Type'))->toBe(['application/binary']);
 });
 
-it('fails before making an api call when an attachment is missing', function (): void {
+it('fails before making an api call when an attachment is missing', function (string $method): void {
     $this->fakeZendesk([]);
 
-    expect(fn () => zendesk()->uploadAttachment(__DIR__.'/missing.txt', 'text/plain', 'missing.txt'))
+    expect(fn () => zendesk()->uploads()->{$method}(new AttachmentData(__DIR__.'/missing.txt', 'text/plain', 'missing.txt')))
         ->toThrow(ZendeskException::class, 'does not exist or is not a file');
     Http::assertNothingSent();
-});
+})->with(['createAnonymous', 'create']);

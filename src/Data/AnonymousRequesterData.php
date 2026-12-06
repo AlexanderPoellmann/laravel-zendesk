@@ -2,21 +2,31 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
+use AlexanderPoellmann\LaravelZendesk\Data\Concerns\NamesAPerson;
+use InvalidArgumentException;
+
 /**
  * @see https://developer.zendesk.com/documentation/ticketing/managing-tickets/creating-and-managing-requests/#creating-anonymous-requests
  */
 class AnonymousRequesterData
 {
-    public function __construct(
-        public string $firstName,
-        public string $lastName,
-        public string $email,
-        public ?string $locale = null,
-    ) {}
+    use NamesAPerson;
 
-    public function fullName(): string
-    {
-        return $this->lastName.', '.$this->firstName;
+    /**
+     * Give `name`, or a first name, a last name or both; see fullName(). Every parameter has a
+     * default so that `new AnonymousRequesterData(name: …, email: …)` works, but the email
+     * address is required.
+     *
+     * @throws InvalidArgumentException without a name or with an empty email address.
+     */
+    public function __construct(
+        public string $firstName = '',
+        public string $lastName = '',
+        public string $email = '',
+        public ?string $locale = null,
+        public ?string $name = null,
+    ) {
+        $this->assertNameAndEmail();
     }
 
     /** @return array{name: string, email: string, locale?: string} */
