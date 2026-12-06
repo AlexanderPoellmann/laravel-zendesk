@@ -235,6 +235,8 @@ $upload = Zendesk::uploadAuthenticatedAttachment(
 );
 ```
 
+`createOrUpdateUser()` matches an existing user by email address. It sends `role` only when you pass one, for example `role: UserRoles::Agent`, so an existing user's role is never changed by accident. Without a role, Zendesk creates a new user as an end user.
+
 `uploadAttachment()` remains an alias for an **anonymous** upload for backwards compatibility. Prefer the explicit `uploadAnonymousAttachment()` or `uploadAuthenticatedAttachment()` methods in new code.
 
 Look up a user, or the user your credentials belong to:
@@ -302,21 +304,29 @@ try {
 }
 ```
 
-This is especially important for ticket creation: blindly retrying state-changing requests can create duplicate tickets. The package keeps the upstream client's conservative retry middleware and adds explicit connection/response timeouts; application-level retries should be intentional.
+### Retries
 
-That retry middleware also resends a request after a connection error, which includes a response timeout. Zendesk may already have processed the first attempt, so a create or update can happen twice. Wrap such calls in `withoutRetries()` and handle an uncertain outcome in your application:
+The package sets explicit connection and response timeouts and retries only reads automatically: a `GET` or `HEAD` request is resent after a connection error (including a response timeout) or a 408, 419 or 504 response, at most 2 times. Creates, updates, deletes, uploads and anonymous requests are sent once and are never retried by the package.
+
+A timeout on a write still leaves an uncertain outcome: Zendesk may have processed the request even though no response arrived, so the ticket, comment or user may or may not exist. Handle that in your application and check before trying again:
+
+```php
+try {
+    $ticket = Zendesk::createTicket(
+        subject: 'Customer reported an issue',
+        body: 'Initial agent comment.',
+    );
+} catch (ZendeskException $exception) {
+    // The ticket may or may not exist now: check before trying again.
+}
+```
+
+To make reads fail on the first error too, wrap them in `withoutRetries()`. Writes are sent once either way, so it only affects reads:
 
 ```php
 use AlexanderPoellmann\LaravelZendesk\Zendesk as ZendeskClient;
 
-try {
-    $ticket = Zendesk::withoutRetries(fn (ZendeskClient $zendesk) => $zendesk->createTicket(
-        subject: 'Customer reported an issue',
-        body: 'Initial agent comment.',
-    ));
-} catch (ZendeskException $exception) {
-    // The ticket may or may not exist now: check before trying again.
-}
+$ticket = Zendesk::withoutRetries(fn (ZendeskClient $zendesk) => $zendesk->findTicket(123));
 ```
 
 Make the calls through the instance the callback receives: retries are switched off only for its clients. They stay off for both clients until the callback returns or throws, so wait for any asynchronous request inside the callback.

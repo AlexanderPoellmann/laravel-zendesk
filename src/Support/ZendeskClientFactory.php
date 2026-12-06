@@ -7,7 +7,6 @@ use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory as ZendeskC
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
 use Closure;
 use GuzzleHttp\Client as GuzzleClient;
-use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use Psr\Http\Message\RequestInterface;
@@ -77,17 +76,17 @@ class ZendeskClientFactory implements ControlsRetries, ZendeskClientFactoryContr
             throw ZendeskException::missingConfiguration('subdomain');
         }
 
-        $retries = new RetryHandler([
-            'retry_if' => static function ($retries, $request, $response, $exception): bool {
-                return $exception instanceof RequestException
-                    && str_contains(strtolower($exception->getMessage()), 'ssl');
-            },
-        ]);
+        // Upstream defaults: connection errors and 408/419/504, at most 2 retries.
+        $retries = new RetryHandler;
         $shouldRetry = $retries->shouldRetryRequest();
 
         $handler = HandlerStack::create();
         $handler->push(Middleware::retry(
+            // Only reads are retried. A connection error can be a response
+            // timeout after Zendesk already processed the request, so a
+            // retried write could create a second ticket or comment.
             fn (int $attempts, RequestInterface $request, ?ResponseInterface $response = null, mixed $exception = null): bool => $this->retriesEnabled
+                && in_array(strtoupper($request->getMethod()), ['GET', 'HEAD'], true)
                 && $shouldRetry($attempts, $request, $response, $exception),
             $retries->delay(),
         ), 'retry_handler');

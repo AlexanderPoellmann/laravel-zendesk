@@ -21,3 +21,20 @@ it('creates or updates a user with authenticated credentials', function (): void
         'role' => 'agent',
     ]]);
 });
+
+it('does not send a role when none is given', function (): void {
+    $this->fakeZendesk([['user' => [
+        'id' => 55,
+        'name' => 'Doe, Jane',
+        'email' => 'jane@example.com',
+        'role' => 'agent',
+    ]]]);
+
+    $user = zendesk()->createOrUpdateUser('Jane', 'Doe', 'jane@example.com');
+
+    expect($user->role)->toBe('agent');
+    $this->assertZendeskRequest('POST', 'users/create_or_update.json', payload: ['user' => [
+        'name' => 'Doe, Jane',
+        'email' => 'jane@example.com',
+    ]]);
+});

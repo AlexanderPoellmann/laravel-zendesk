@@ -99,11 +99,18 @@ class Zendesk
         return $client->{$method}(...$arguments);
     }
 
+    /**
+     * Create a user, or update the user Zendesk finds by this email address.
+     *
+     * The role is sent only when given, so an existing user's role is never
+     * changed by accident. Zendesk creates a new user as an end user when no
+     * role is sent.
+     */
     public function createOrUpdateUser(
         string $firstName,
         string $lastName,
         string $email,
-        UserRoles $role = UserRoles::EndUser,
+        ?UserRoles $role = null,
         ?string $phone = null,
     ): UserResponse {
         $this->forgetAuthentication();
@@ -300,12 +307,12 @@ class Zendesk
     /**
      * Run the callback with the clients' automatic retries switched off.
      *
-     * The retry middleware resends a request after a connection error,
-     * including a response timeout, or an SSL error. For a state-changing
-     * call, Zendesk may already have processed the first attempt, so a retry
-     * can create a duplicate ticket or comment. Wrap such calls in this method
-     * and decide about retrying in your application, where you can check what
-     * happened.
+     * The retry middleware resends only GET and HEAD requests, after a
+     * connection error (including a response timeout) or a 408, 419 or 504
+     * response, at most twice. Every other request, such as a create, update,
+     * delete, upload or anonymous request, is sent once whether or not this
+     * method is used, so it only changes how reads behave. Use it when a read
+     * must fail on the first error instead of being resent.
      *
      * The callback receives this instance: make the calls through it, because
      * retries are switched off only for its clients. They stay off for both
