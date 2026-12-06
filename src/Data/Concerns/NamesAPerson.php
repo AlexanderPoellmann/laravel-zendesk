@@ -5,8 +5,8 @@ namespace AlexanderPoellmann\LaravelZendesk\Data\Concerns;
 use InvalidArgumentException;
 
 /**
- * The name and email address rules shared by UserData and AnonymousRequesterData, which
- * declare $firstName, $lastName, $email and $name.
+ * The name and email address rules shared by UserData, AnonymousRequesterData and
+ * TicketRequesterData, which declare $firstName, $lastName, $email and $name.
  */
 trait NamesAPerson
 {
@@ -19,6 +19,13 @@ trait NamesAPerson
      * @throws InvalidArgumentException when there is no name to send.
      */
     public function fullName(): string
+    {
+        return $this->nameIfGiven()
+            ?? throw new InvalidArgumentException('A Zendesk user needs a name: give [name], [firstName] or [lastName].');
+    }
+
+    /** The name fullName() sends, or null when none was given. */
+    private function nameIfGiven(): ?string
     {
         $name = trim($this->name ?? '');
 
@@ -33,7 +40,7 @@ trait NamesAPerson
             $firstName !== '' && $lastName !== '' => $lastName.', '.$firstName,
             $firstName !== '' => $firstName,
             $lastName !== '' => $lastName,
-            default => throw new InvalidArgumentException('A Zendesk user needs a name: give [name], [firstName] or [lastName].'),
+            default => null,
         };
     }
 
@@ -41,7 +48,12 @@ trait NamesAPerson
     private function assertNameAndEmail(): void
     {
         $this->fullName();
+        $this->assertEmail();
+    }
 
+    /** @throws InvalidArgumentException */
+    private function assertEmail(): void
+    {
         if (trim($this->email) === '') {
             throw new InvalidArgumentException('A Zendesk user needs an email address, an empty [email] given.');
         }

@@ -2,15 +2,20 @@
 
 namespace AlexanderPoellmann\LaravelZendesk;
 
+use AlexanderPoellmann\LaravelZendesk\Actions\AddTicketComment;
 use AlexanderPoellmann\LaravelZendesk\Actions\DeleteTicket;
 use AlexanderPoellmann\LaravelZendesk\Actions\FindTicket;
 use AlexanderPoellmann\LaravelZendesk\Actions\FindTicketComment;
 use AlexanderPoellmann\LaravelZendesk\Actions\FindTicketRecipients;
 use AlexanderPoellmann\LaravelZendesk\Actions\UpdateTicket;
+use AlexanderPoellmann\LaravelZendesk\Data\CommentData;
 use AlexanderPoellmann\LaravelZendesk\Data\CommentResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketRecipients;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConflictException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use AlexanderPoellmann\LaravelZendesk\Support\Ids;
+use DateTimeInterface;
 use InvalidArgumentException;
 
 /**
@@ -28,6 +33,7 @@ class ZendeskTicket
         private DeleteTicket $deleteTicketAction,
         private FindTicketRecipients $findTicketRecipientsAction,
         private FindTicketComment $findTicketCommentAction,
+        private AddTicketComment $addTicketCommentAction,
     ) {
         Ids::assertPositive($id, 'ticket');
     }
@@ -38,10 +44,37 @@ class ZendeskTicket
         return $this->findTicketAction->execute($this->id, $query);
     }
 
-    /** @param  array<string, mixed>  $attributes */
-    public function update(array $attributes): TicketResponse
+    /**
+     * Update the ticket; sent once, never retried.
+     *
+     * With $ifUnmodifiedSince, usually the `updated_at` of the ticket as you loaded it, the update
+     * is a safe update: `safe_update` and `updated_stamp` are sent, and Zendesk refuses the update
+     * with a 409 `UpdateConflict` if the ticket was updated since. A string is sent as given; a
+     * date is converted to UTC and formatted like `updated_at`. They win over the same keys in
+     * $attributes. Zendesk's optimistic locking can return a 409 without this option as well.
+     *
+     * @param  array<string, mixed>  $attributes
+     *
+     * @throws InvalidArgumentException for an empty $ifUnmodifiedSince, before anything is sent.
+     * @throws ConflictException 409: the ticket was updated since $ifUnmodifiedSince, or by another request at the same time.
+     */
+    public function update(array $attributes, DateTimeInterface|string|null $ifUnmodifiedSince = null): TicketResponse
     {
-        return $this->updateTicketAction->execute($this->id, $attributes);
+        return $this->updateTicketAction->execute($this->id, $attributes, $ifUnmodifiedSince);
+    }
+
+    /**
+     * Add a public comment or an internal note to the ticket; sent once, never retried.
+     *
+     * $ifUnmodifiedSince works as for update(). Zendesk's optimistic locking can return a 409
+     * without it as well.
+     *
+     * @throws InvalidArgumentException for an empty $ifUnmodifiedSince, before anything is sent.
+     * @throws ConflictException 409: the ticket was updated since $ifUnmodifiedSince, or by another request at the same time.
+     */
+    public function addComment(CommentData $comment, DateTimeInterface|string|null $ifUnmodifiedSince = null): TicketResponse
+    {
+        return $this->addTicketCommentAction->execute($this->id, $comment, $ifUnmodifiedSince);
     }
 
     public function delete(): void
@@ -74,6 +107,13 @@ class ZendeskTicket
      * reformatted by Zendesk may not match. Searches at most `$maxPages` pages
      * of 100 comments, newest first. Null means no match was found in those
      * pages, not that no such comment exists.
+     *
+     * Pages are read with cursor pagination: the next page is requested with the
+     * cursor of the previous one, on the configured Zendesk host only.
+     *
+     * @throws InvalidArgumentException for $maxPages below 1, before anything is sent.
+     * @throws UnexpectedResponseException a page without `comments`, or one that says
+     *                                     there are more pages but has no cursor for them.
      */
     public function findComment(string $body, ?int $commentId = null, int $maxPages = 5): ?CommentResponse
     {

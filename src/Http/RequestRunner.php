@@ -148,6 +148,18 @@ class RequestRunner
     }
 
     /**
+     * An UnexpectedResponseException for a 2xx response this runner sent, with its request and body.
+     *
+     * @param  string  $problem  What is wrong with the body, such as "with [meta.has_more] but without [meta.after_cursor]".
+     */
+    public function unexpected(Response $response, string $operation, string $problem): UnexpectedResponseException
+    {
+        ['method' => $method, 'url' => $url, 'redact' => $redact] = $this->describe($response);
+
+        return UnexpectedResponseException::fromResponse($operation, $method, $url, $response, $problem, $redact);
+    }
+
+    /**
      * Build a response object from a 2xx response, such as TicketResponse::from($ticket).
      *
      * A body the object cannot be built from, such as a ticket without an ID or a field of the

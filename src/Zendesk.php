@@ -2,6 +2,7 @@
 
 namespace AlexanderPoellmann\LaravelZendesk;
 
+use AlexanderPoellmann\LaravelZendesk\Actions\AddTicketComment;
 use AlexanderPoellmann\LaravelZendesk\Actions\CreateAnonymousRequest;
 use AlexanderPoellmann\LaravelZendesk\Actions\CreateOrUpdateUser;
 use AlexanderPoellmann\LaravelZendesk\Actions\CreateTicket;
@@ -60,6 +61,7 @@ class Zendesk
         private FindTicketComment $findTicketCommentAction,
         private FindUser $findUserAction,
         private FindCurrentUser $findCurrentUserAction,
+        private AddTicketComment $addTicketCommentAction,
     ) {}
 
     /**
@@ -87,7 +89,7 @@ class Zendesk
         return $this->connection->anonymous();
     }
 
-    /** Authenticated ticket operations: create, find, list, update and delete. */
+    /** Authenticated ticket operations: create, find, list, update, add a comment and delete. */
     public function tickets(): Tickets
     {
         return new Tickets(
@@ -96,6 +98,7 @@ class Zendesk
             listTicketsAction: $this->listTicketsAction,
             updateTicketAction: $this->updateTicketAction,
             deleteTicketAction: $this->deleteTicketAction,
+            addTicketCommentAction: $this->addTicketCommentAction,
         );
     }
 
@@ -135,6 +138,7 @@ class Zendesk
             deleteTicketAction: $this->deleteTicketAction,
             findTicketRecipientsAction: $this->findTicketRecipientsAction,
             findTicketCommentAction: $this->findTicketCommentAction,
+            addTicketCommentAction: $this->addTicketCommentAction,
         );
     }
 

@@ -135,11 +135,11 @@ it('refuses a loaded ticket that is a different ticket', function (): void {
 
 it('finds the newest comment with the body on a later page', function (): void {
     $this->fakeZendesk([
-        ['comments' => [['id' => 503, 'body' => 'Other']], 'next_page' => 'https://example.zendesk.com/api/v2/tickets/42/comments.json?page=2'],
+        ['comments' => [['id' => 503, 'body' => 'Other']], 'meta' => ['has_more' => true, 'after_cursor' => 'cursor-2']],
         ['comments' => [
             ['id' => 502, 'body' => 'Here is the report.', 'public' => true, 'author_id' => 55, 'attachments' => [['id' => 301, 'file_name' => 'report.pdf']]],
             ['id' => 501, 'body' => 'Here is the report.', 'public' => true, 'author_id' => 55],
-        ], 'next_page' => null],
+        ], 'meta' => ['has_more' => false, 'after_cursor' => 'cursor-3']],
     ]);
 
     $comment = zendesk()->ticket(42)->findComment('Here is the report.');
@@ -152,8 +152,7 @@ it('finds the newest comment with the body on a later page', function (): void {
         ->and($comment->raw())->toBe(['id' => 502, 'body' => 'Here is the report.', 'public' => true, 'author_id' => 55, 'attachments' => [['id' => 301, 'file_name' => 'report.pdf']]]);
     $request = $this->zendeskRequests()[1];
 
-    // ticket_id is redundant, but v0.2 sent it as well.
-    expect($request->toPsrRequest()->getUri()->getQuery())->toBe('page=2&per_page=100&sort_order=desc&ticket_id=42')
+    expect($request->toPsrRequest()->getUri()->getQuery())->toBe('page%5Bsize%5D=100&page%5Bafter%5D=cursor-2&sort=-created_at')
         ->and($request->toPsrRequest()->getUri()->getPath())->toBe('/api/v2/tickets/42/comments.json');
 });
 
@@ -172,10 +171,10 @@ it('returns null when no comment matches within the searched pages', function (i
     expect(zendesk()->ticket(42)->findComment('Here is the report.', maxPages: $maxPages))->toBeNull()
         ->and($this->zendeskRequests())->toHaveCount($requests);
 })->with([
-    'last page reached' => [5, [['comments' => [['id' => 1, 'body' => 'Other']], 'next_page' => null]], 1],
+    'last page reached' => [5, [['comments' => [['id' => 1, 'body' => 'Other']], 'meta' => ['has_more' => false, 'after_cursor' => 'cursor-2']]], 1],
     'page limit reached' => [2, [
-        ['comments' => [['id' => 2, 'body' => 'Other']], 'next_page' => 'page-2'],
-        ['comments' => [['id' => 1, 'body' => 'Other']], 'next_page' => 'page-3'],
+        ['comments' => [['id' => 2, 'body' => 'Other']], 'meta' => ['has_more' => true, 'after_cursor' => 'cursor-2']],
+        ['comments' => [['id' => 1, 'body' => 'Other']], 'meta' => ['has_more' => true, 'after_cursor' => 'cursor-3']],
     ], 2],
 ]);
 
@@ -188,7 +187,7 @@ it('refuses to search fewer than one page without sending a request', function (
 });
 
 it('rejects a comment page without comments', function (): void {
-    $this->fakeZendesk([['next_page' => null]]);
+    $this->fakeZendesk([['meta' => ['has_more' => false]]]);
 
     expect(fn () => zendesk()->ticket(42)->findComment('Here is the report.'))
         ->toThrow(UnexpectedResponseException::class, 'without [comments]');

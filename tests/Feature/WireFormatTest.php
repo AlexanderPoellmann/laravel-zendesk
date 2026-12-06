@@ -19,7 +19,9 @@ use Illuminate\Http\Client\Request;
  * - without a priority, none is sent (v0.2 sent "normal"): the recordings below that relied on
  *   that default pass Priority::Normal explicitly, and "the intended differences" below cover it;
  * - a name with an empty part is sent without the comma, and both parts are trimmed;
- * - a null recipient is left out by createAnonymousRequest() as well.
+ * - a null recipient is left out by createAnonymousRequest() as well;
+ * - findComment() reads the comments with cursor pagination (page[size], page[after], sort)
+ *   instead of offset pagination (page, per_page, sort_order, ticket_id).
  * The deprecated aliases send the same requests as these methods: see DeprecatedAliasesTest.
  */
 
@@ -35,6 +37,7 @@ function wireResponse(): array
         'upload' => ['token' => 't', 'expires_at' => 'x', 'attachments' => []],
         'comments' => [['id' => 1, 'body' => 'Other']],
         'next_page' => 'next',
+        'meta' => ['has_more' => true, 'after_cursor' => 'cursor-2'],
     ];
 }
 
@@ -111,8 +114,8 @@ dataset('wire format', [
         fn () => zendesk()->ticket(42)->findComment('Body', maxPages: 2),
         true,
         [
-            ['GET', 'tickets/42/comments.json?page=1&per_page=100&sort_order=desc&ticket_id=42', ''],
-            ['GET', 'tickets/42/comments.json?page=2&per_page=100&sort_order=desc&ticket_id=42', ''],
+            ['GET', 'tickets/42/comments.json?page%5Bsize%5D=100&sort=-created_at', ''],
+            ['GET', 'tickets/42/comments.json?page%5Bsize%5D=100&page%5Bafter%5D=cursor-2&sort=-created_at', ''],
         ],
     ],
     'users()->find()' => [fn () => zendesk()->users()->find(55), true, [['GET', 'users/55.json', '']]],
