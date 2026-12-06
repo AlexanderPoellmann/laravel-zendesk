@@ -2,6 +2,63 @@
 
 All notable changes to `laravel-zendesk` will be documented in this file.
 
+## v0.3.0: OAuth login, resource API and Laravel's HTTP client - 2026-12-06
+
+0.3 rebuilds the package on Laravel's own HTTP client and makes OAuth the default login. Zendesk stopped issuing API tokens on 2026-10-27 and deactivates all of them on 2027-04-30, and Zendesk's PHP client that 0.2 wrapped is no longer maintained. 0.3 drops that client, logs in with an OAuth confidential client (`client_credentials`), and adds a resource API with typed exceptions. `Http::fake()` now works for every Zendesk call.
+
+**Read [UPGRADING.md](https://github.com/AlexanderPoellmann/laravel-zendesk/blob/main/UPGRADING.md) before you deploy:** set the new environment variables in every environment first, or the first authenticated call throws a `ConfigurationException`. Right after deploying, run `php artisan zendesk:check`.
+
+### Requirements
+
+- PHP 8.4 or later
+- Laravel 12.28 or later, or Laravel 13
+
+### Breaking changes
+
+- `client_credentials` is the default login: set `ZENDESK_CLIENT_ID`, `ZENDESK_CLIENT_SECRET` and `ZENDESK_SCOPE`. `ZENDESK_AUTH_METHOD=auto`, `basic` and `oauth` now throw a `ConfigurationException` naming the replacement.
+- The `services.zendesk` config fallback is gone.
+- The upstream client is gone, along with the `__call()` proxy, `authenticate()`, `anonymousClient()`, `authenticatedClient()` and the client-factory contracts. Use the resource API, or `http()` / `anonymousHttp()` for other endpoints.
+- Failures throw typed exceptions with a new message format; `catch (ZendeskException $e)` still catches all of them.
+- Validation before anything is sent: IDs and `ticketFormId` below 1, requesters or users without a usable name or with an empty email, and a non-array `additionalAttributes['comment']` throw an `InvalidArgumentException`.
+- The configuration is validated: `ZENDESK_SUBDOMAIN` must be only the subdomain (e.g. `acme`, not `acme.zendesk.com`), `ZENDESK_HOSTNAME` a plain hostname, the timeouts numbers greater than 0, and `ZENDESK_PORT` 1–65535. Errors name the variable. If you published the config file, remove the `(float)` / `(int)` casts.
+- Input objects (`TicketData`, `UserData`, `CommentData`, …) are immutable (`public readonly`).
+- `priority` is no longer sent as `normal` by default; Zendesk's own default and triggers apply.
+- Response objects return `null` for fields Zendesk didn't send, instead of invented defaults.
+
+### New
+
+- OAuth `client_credentials` login with an encrypted token cache, the token kept in memory per request or job, and one automatic resend after a 401 (only a token that was actually rejected is dropped, so a fresh token from another worker is kept)
+- Resource API: `tickets()`, `users()`, `requests()`, `uploads()`, plus `ticket($id)`
+- `TicketRequesterData` for contact forms: Zendesk creates the user if needed and never overwrites existing users
+- Named ticket fields: `tags`, `customFields`, `externalId`, `ticketFormId`, `brandId`, `groupId`, `assigneeId`, `type`
+- Comments and internal notes with `addComment()` and `CommentData`
+- Safe updates with `ifUnmodifiedSince:` (a `ConflictException` instead of overwriting someone else's change)
+- Typed exceptions with `status()`, `errorCode()`, `requestId()`, `retryAfter()`, `context()` and `ConnectionException::outcomeUnknown()`
+- `raw()` on every response object, also through `collect()` and nested data objects
+- `http()` and `anonymousHttp()` for endpoints the package doesn't cover
+- `php artisan zendesk:check`: validates the configuration, fetches a new access token with `client_credentials` (never a cached one, so a mistyped `ZENDESK_CLIENT_SECRET` fails the check) and loads the authenticated user with that token; exits 1 with the reason on failure. The output includes the integration user's name and email address.
+
+### Deprecated (removed in 1.0)
+
+- The flat methods on `Zendesk` (`createTicket()`, `findTicket()`, `createOrUpdateUser()`, …) in favour of the resource API
+- `Enums\Priorities` and `Enums\UserRoles` in favour of `Priority` and `UserRole`
+- `ZENDESK_AUTH_METHOD=api_token`: works until Zendesk deactivates API tokens on 2027-04-30
+
+### Changed behaviour
+
+- **Retries:** only reads (GET, HEAD) are retried, after a connection failure, 408, 429 or 5xx, at most 3 attempts in all, honouring `Retry-After` up to `ZENDESK_MAX_RETRY_WAIT`. Every retry ends within `ZENDESK_MAX_RETRY_DURATION` (default 20 s) of the first attempt. With the defaults and a cached token, a read takes at most about 30 s; see the README for the full table. The token request is retried the same way. Writes are always sent once.
+- **Redirects** are no longer followed; a 3xx throws an `ApiException`.
+- **Names:** "Last, First" without a stray comma when one part is empty; pass `name:` to send a name as given.
+- **Anonymous requests:** an empty recipient or `type` is left out.
+- **Uploads** send the file's MIME type instead of `application/binary` and read the file into memory.
+- **Comments:** `findComment()` uses cursor pagination.
+
+### Security
+
+- Credentials never appear in exception messages, `context()`, `responseBody()` or stack-trace arguments (also with `zend.exception_ignore_args=0`).
+- `ConnectionException` messages contain the JSON request body (up to 2048 bytes), which can include personal data such as a requester's name and email; filter it if your error tracker must not receive that.
+- `print_r()` and `var_dump()` of the connection and the token providers redact credentials.
+
 ## v0.2.1: safety fixes - 2026-12-06
 
 This release fixes two ways the package could quietly change data in your Zendesk account.
