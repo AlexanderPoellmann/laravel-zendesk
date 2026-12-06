@@ -1,13 +1,13 @@
 <?php
 
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use GuzzleHttp\Psr7\Response;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
+use Illuminate\Support\Facades\Http;
 
 it('rejects malformed ticket entries instead of returning a partial page', function (mixed $entry): void {
     $this->fakeZendesk([['tickets' => [['id' => 1], $entry, ['id' => 2]]]]);
 
-    expect(fn () => zendesk()->listTickets())->toThrow(ZendeskException::class, 'list tickets');
+    expect(fn () => zendesk()->listTickets())->toThrow(UnexpectedResponseException::class, 'Zendesk operation [list tickets] failed');
 })->with([null, false, 42, 'invalid']);
 
 it('finds a ticket and forwards query parameters', function (): void {
@@ -17,7 +17,35 @@ it('finds a ticket and forwards query parameters', function (): void {
 
     expect($ticket->id)->toBe(42)->and($ticket->status)->toBe('open');
     $request = $this->assertZendeskRequest('GET', 'tickets/42.json');
-    expect($request->getUri()->getQuery())->toBe('include=users');
+    expect($request->toPsrRequest()->getUri()->getQuery())->toBe('include=users');
+});
+
+it('joins sideloads into one comma-separated include parameter', function (array $query, string $expected): void {
+    $this->fakeZendesk([['ticket' => ['id' => 42]]]);
+
+    zendesk()->findTicket(42, $query);
+
+    expect($this->assertZendeskRequest('GET', 'tickets/42.json')->toPsrRequest()->getUri()->getQuery())->toBe($expected);
+})->with([
+    'include' => [['include' => ['users', 'groups']], 'include=users,groups'],
+    'sideload' => [['sort' => 'id', 'sideload' => ['users']], 'sort=id&include=users'],
+    'both' => [['sideload' => ['users'], 'include' => ['groups']], 'include=users,groups'],
+]);
+
+it('rejects a sideload that is not a list without sending a request', function (): void {
+    $this->fakeZendesk([]);
+
+    expect(fn () => zendesk()->findTicket(42, ['include' => 'users']))
+        ->toThrow(InvalidArgumentException::class, 'The Zendesk query parameter [include] must be a list of names');
+    Http::assertNothingSent();
+});
+
+it('rejects a query value without a string form without sending a request', function (): void {
+    $this->fakeZendesk([]);
+
+    expect(fn () => zendesk()->listTickets(['page' => ['size' => 25]]))
+        ->toThrow(InvalidArgumentException::class, 'The Zendesk query parameter [page] must be a string, number, boolean or null, array given.');
+    Http::assertNothingSent();
 });
 
 it('lists a page of tickets with cursor pagination metadata', function (): void {
@@ -36,7 +64,7 @@ it('lists a page of tickets with cursor pagination metadata', function (): void 
         ->and($response->meta)->toBe(['has_more' => true, 'after_cursor' => 'cursor'])
         ->and($response->links['next'])->toContain('page[after]=cursor');
     $request = $this->assertZendeskRequest('GET', 'tickets.json');
-    expect(rawurldecode($request->getUri()->getQuery()))->toBe('page[size]=25');
+    expect($request->toPsrRequest()->getUri()->getQuery())->toBe('page%5Bsize%5D=25');
 });
 
 it('preserves offset pagination metadata for an empty page', function (): void {
@@ -69,9 +97,10 @@ it('updates a ticket with a private comment', function (): void {
 });
 
 it('deletes a ticket with an empty response', function (): void {
-    $this->fakeZendesk([new Response(204)]);
+    $this->fakeZendesk([Http::response(null, 204)]);
 
     zendesk()->deleteTicket(42);
 
-    $this->assertZendeskRequest('DELETE', 'tickets/42.json');
+    $request = $this->assertZendeskRequest('DELETE', 'tickets/42.json');
+    expect($request->body())->toBe('');
 });

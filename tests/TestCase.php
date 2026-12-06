@@ -2,34 +2,29 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Tests;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
 use ArrayObject;
 use Closure;
 use GuzzleHttp\Exception\ConnectException;
-use GuzzleHttp\Handler\MockHandler;
-use GuzzleHttp\Middleware;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
-use GuzzleHttp\Psr7\Response;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 use Orchestra\Testbench\TestCase as Orchestra;
-use Psr\Http\Message\RequestInterface;
-use Psr\Http\Message\ResponseInterface;
 use Spatie\LaravelData\LaravelDataServiceProvider;
 use Throwable;
 
 abstract class TestCase extends Orchestra
 {
-    protected array $zendeskHistory = [];
-
     protected function setUp(): void
     {
         parent::setUp();
 
         Http::preventStrayRequests();
+
+        // Retried reads wait between attempts; no test should actually sleep.
+        Sleep::fake();
     }
 
     protected function getPackageProviders($app): array
@@ -39,67 +34,85 @@ abstract class TestCase extends Orchestra
 
     protected function defineEnvironment($app): void
     {
-        $app['config']->set('services.zendesk', []);
         $app['config']->set('laravel-zendesk', [
             'subdomain' => 'example',
-            'username' => 'agent@example.com',
+            'auth' => 'token',
             'token' => 'test-token',
-            'auth' => 'auto',
             'scheme' => 'https',
             'hostname' => 'zendesk.com',
-            'port' => 443,
+            'port' => null,
             'connect_timeout' => 5,
             'timeout' => 30,
         ]);
     }
 
-    /** @param array<int, array|ResponseInterface|Throwable> $responses */
-    protected function fakeZendesk(array $responses, bool $authenticated = true): void
+    /**
+     * Answer the Zendesk API requests, in order, with these responses; never the token endpoint.
+     *
+     * An array is a 200 JSON response. Anything else is pushed as is: Http::response(), or a
+     * closure such as zendeskCurlFailure(). A request after the last response fails the test.
+     *
+     * @param  array<int, array<array-key, mixed>|PromiseInterface|Closure>  $responses
+     */
+    protected function fakeZendesk(array $responses): void
     {
-        $this->zendeskHistory = [];
-        $handler = new MockHandler(array_map(
-            static fn (array|ResponseInterface|Throwable $response) => is_array($response)
-                ? new Response(200, ['Content-Type' => 'application/json'], json_encode($response, JSON_THROW_ON_ERROR))
-                : $response,
-            $responses,
-        ));
+        $sequence = Http::sequence();
 
-        $factory = $this->app->make(ZendeskClientFactory::class);
-        $clients = [$factory->anonymous()];
-
-        if ($authenticated) {
-            $clients[] = $factory->authenticated();
+        foreach ($responses as $response) {
+            is_array($response) ? $sequence->push($response) : $sequence->pushResponse($response);
         }
 
-        foreach ($clients as $client) {
-            $stack = $client->guzzle->getConfig('handler');
-            $stack->setHandler($handler);
-            $stack->push(Middleware::history($this->zendeskHistory));
-        }
+        Http::fake(['*/api/v2/*' => $sequence]);
     }
 
+    /**
+     * The requests sent to the Zendesk API, in order.
+     *
+     * @return list<Request>
+     */
+    protected function zendeskRequests(): array
+    {
+        return Http::recorded(fn (Request $request): bool => str_contains($request->url(), '/api/v2/'))
+            ->map(fn (array $pair): Request => $pair[0])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Assert that exactly one API request was sent, and return it.
+     *
+     * @param  string  $path  Relative to /api/v2/, without the query string.
+     * @param  array<array-key, mixed>|null  $payload  The decoded JSON body, if given.
+     */
     protected function assertZendeskRequest(
         string $method,
         string $path,
         bool $authenticated = true,
         ?array $payload = null,
-    ): RequestInterface {
-        $this->assertCount(1, $this->zendeskHistory);
-        $request = $this->zendeskHistory[0]['request'];
+    ): Request {
+        $requests = $this->zendeskRequests();
+        $this->assertCount(1, $requests);
+        $request = $requests[0];
+        $uri = $request->toPsrRequest()->getUri();
 
-        $this->assertSame($method, $request->getMethod());
-        $this->assertSame('example.zendesk.com', $request->getUri()->getHost());
-        $this->assertSame('/api/v2/'.$path, $request->getUri()->getPath());
-        $this->assertSame(
-            $authenticated ? 'Basic '.base64_encode('agent@example.com/token:test-token') : '',
-            $request->getHeaderLine('Authorization'),
-        );
+        $this->assertSame($method, $request->method());
+        $this->assertSame('https', $uri->getScheme());
+        $this->assertSame('example.zendesk.com', $uri->getHost());
+        $this->assertNull($uri->getPort());
+        $this->assertSame('/api/v2/'.$path, $uri->getPath());
+        $this->assertSame($authenticated ? ['Bearer test-token'] : [], $request->header('Authorization'));
 
         if ($payload !== null) {
-            $this->assertSame($payload, json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR));
+            $this->assertSame($payload, json_decode($request->body(), true, flags: JSON_THROW_ON_ERROR));
         }
 
         return $request;
+    }
+
+    /** The query string of a recorded request, percent-decoded. */
+    protected static function zendeskQuery(Request $request): string
+    {
+        return rawurldecode($request->toPsrRequest()->getUri()->getQuery());
     }
 
     /**

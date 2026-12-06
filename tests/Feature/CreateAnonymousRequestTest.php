@@ -2,10 +2,11 @@
 
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use AlexanderPoellmann\LaravelZendesk\Facades\Zendesk;
 
 it('preserves additional comment attributes on anonymous requests', function (): void {
-    $this->fakeZendesk([['request' => ['id' => 99]]], authenticated: false);
+    $this->fakeZendesk([['request' => ['id' => 99]]]);
 
     zendesk()->createAnonymousRequestFromData(new AnonymousRequestData(
         requester: new AnonymousRequesterData('John', 'Doe', 'john@example.com'),
@@ -16,7 +17,7 @@ it('preserves additional comment attributes on anonymous requests', function ():
     ));
 
     $request = $this->assertZendeskRequest('POST', 'requests.json', authenticated: false);
-    $payload = json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR);
+    $payload = json_decode($request->body(), true, flags: JSON_THROW_ON_ERROR);
 
     expect($payload['request']['comment'])->toBe(['uploads' => ['token'], 'body' => 'Body']);
 });
@@ -24,7 +25,7 @@ it('preserves additional comment attributes on anonymous requests', function ():
 it('creates an anonymous request without credentials', function (): void {
     config()->set('laravel-zendesk.username', null);
     config()->set('laravel-zendesk.token', null);
-    $this->fakeZendesk([['request' => ['id' => 99, 'status' => 'new']]], authenticated: false);
+    $this->fakeZendesk([['request' => ['id' => 99, 'status' => 'new']]]);
 
     $response = Zendesk::createAnonymousRequest(
         firstName: 'John',
@@ -68,4 +69,16 @@ it('accepts an anonymous request data object with optional fields omitted', func
             'priority' => 'normal',
         ],
     ]);
+});
+
+it('reports a response without a request object with its body', function (): void {
+    // Zendesk does not document the response for a request it suspends; it may lack "request".
+    $this->fakeZendesk([['suspended_ticket' => ['id' => 7]]]);
+
+    $exception = $this->thrownBy(fn () => zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'));
+
+    expect($exception)->toBeInstanceOf(UnexpectedResponseException::class)
+        ->and($exception->operation())->toBe('create anonymous request')
+        ->and($exception->getMessage())->toContain('without [request]')
+        ->and($exception->responseBody())->toBe('{"suspended_ticket":{"id":7}}');
 });

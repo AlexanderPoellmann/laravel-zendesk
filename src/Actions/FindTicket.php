@@ -2,30 +2,29 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\Query;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * GET /api/v2/tickets/{id}.json
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#show-ticket
+ */
 class FindTicket
 {
-    public function __construct(private ZendeskClientFactory $clients) {}
+    private const string OPERATION = 'find ticket';
 
-    /** @param  array<string, mixed>  $query */
+    public function __construct(private RequestRunner $runner) {}
+
+    /** @param  array<string, mixed>  $query  "include" and "sideload" take lists of names. */
     public function execute(int $ticketId, array $query = []): TicketResponse
     {
-        try {
-            $response = $this->clients->authenticated()->tickets()->find($ticketId, $query);
+        $response = $this->runner->send(self::OPERATION, 'GET', "tickets/{$ticketId}.json", [
+            'query' => Query::withSideloads($query),
+        ]);
+        $ticket = $this->runner->requireKey($response, 'ticket', self::OPERATION);
 
-            if (! isset($response->ticket)) {
-                throw ZendeskException::unexpectedResponse('find ticket', 'ticket');
-            }
-
-            return TicketResponse::from($response->ticket);
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('find ticket', $exception);
-        }
+        return $this->runner->toData($response, self::OPERATION, fn (): TicketResponse => TicketResponse::from($ticket));
     }
 }

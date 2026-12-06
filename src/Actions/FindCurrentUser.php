@@ -2,29 +2,25 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * GET /api/v2/users/me.json
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/users/users/#show-the-currently-authenticated-user
+ */
 class FindCurrentUser
 {
-    public function __construct(private ZendeskClientFactory $clients) {}
+    private const string OPERATION = 'find current user';
+
+    public function __construct(private RequestRunner $runner) {}
 
     public function execute(): UserResponse
     {
-        try {
-            $response = $this->clients->authenticated()->users()->me();
+        $response = $this->runner->send(self::OPERATION, 'GET', 'users/me.json');
+        $user = $this->runner->requireKey($response, 'user', self::OPERATION);
 
-            if (! isset($response->user)) {
-                throw ZendeskException::unexpectedResponse('find current user', 'user');
-            }
-
-            return UserResponse::from($response->user);
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('find current user', $exception);
-        }
+        return $this->runner->toData($response, self::OPERATION, fn (): UserResponse => UserResponse::from($user));
     }
 }

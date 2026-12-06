@@ -2,22 +2,21 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * DELETE /api/v2/tickets/{id}.json
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#delete-ticket
+ */
 class DeleteTicket
 {
-    public function __construct(private ZendeskClientFactory $clients) {}
+    private const string OPERATION = 'delete ticket';
+
+    public function __construct(private RequestRunner $runner) {}
 
     public function execute(int $ticketId): void
     {
-        try {
-            $this->clients->authenticated()->tickets()->delete($ticketId);
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('delete ticket', $exception);
-        }
+        $this->runner->send(self::OPERATION, 'DELETE', "tickets/{$ticketId}.json");
     }
 }

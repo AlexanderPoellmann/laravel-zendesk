@@ -12,6 +12,9 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException as HttpRequestException;
 use Illuminate\Http\Client\Response;
 use InvalidArgumentException;
+use Spatie\LaravelData\Exceptions\CannotCreateData;
+use TypeError;
+use UnexpectedValueException;
 use WeakMap;
 
 /**
@@ -24,6 +27,8 @@ use WeakMap;
  *
  * 401 refresh: for every method, because Zendesk processed nothing. The token provider forgets
  * its token, and the request is resent once if the new token differs from the rejected one.
+ *
+ * Redirects are never followed (ZendeskConnection): a 3xx response is an ApiException.
  */
 class RequestRunner
 {
@@ -47,7 +52,8 @@ class RequestRunner
      * Send a request and return its 2xx response.
      *
      * Options: "query" for query parameters, "json" for a JSON body, or "body" with "content_type"
-     * for a raw body such as an upload. $authenticated false sends no credentials.
+     * for a raw body such as an upload. $authenticated false sends no credentials. Query values
+     * are strings, numbers, booleans (true as "1") or null (a bare key), encoded as Query::build() does.
      *
      * @param  string  $operation  What the caller does, for messages and logs, such as "find ticket".
      * @param  string  $path  A path relative to {origin}/api/v2/, such as "tickets/42.json".
@@ -139,6 +145,31 @@ class RequestRunner
         }
 
         return $value;
+    }
+
+    /**
+     * Build a response object from a 2xx response, such as TicketResponse::from($ticket).
+     *
+     * A body the object cannot be built from, such as a ticket without an ID or a field of the
+     * wrong type, becomes an UnexpectedResponseException with the body; the mapping error is
+     * chained as its previous exception.
+     *
+     * @template TData
+     *
+     * @param  Closure(): TData  $build
+     * @return TData
+     *
+     * @throws UnexpectedResponseException
+     */
+    public function toData(Response $response, string $operation, Closure $build): mixed
+    {
+        try {
+            return $build();
+        } catch (CannotCreateData|TypeError|UnexpectedValueException $exception) {
+            ['method' => $method, 'url' => $url, 'redact' => $redact] = $this->describe($response);
+
+            throw UnexpectedResponseException::fromResponse($operation, $method, $url, $response, 'that does not fit the expected format', $redact, $exception);
+        }
     }
 
     /**
@@ -255,7 +286,7 @@ class RequestRunner
             return $url;
         }
 
-        return $url.(str_contains($url, '?') ? '&' : '?').http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        return $url.(str_contains($url, '?') ? '&' : '?').Query::build($query);
     }
 
     /**

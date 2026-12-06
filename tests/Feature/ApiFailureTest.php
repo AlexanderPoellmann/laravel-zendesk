@@ -1,8 +1,13 @@
 <?php
 
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ApiException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnprocessableException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use GuzzleHttp\Psr7\Response;
-use Zendesk\API\Exceptions\ApiResponseException;
+use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
+use Illuminate\Support\Facades\Http;
+use Spatie\LaravelData\Exceptions\CannotCreateData;
 
 dataset('response operations', [
     'anonymous request' => [fn () => zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'), 'create anonymous request', 'request'],
@@ -16,59 +21,78 @@ dataset('response operations', [
     'upload' => [fn () => zendesk()->uploadAttachment(__FILE__, 'text/plain', 'test.txt'), 'upload attachment', 'upload'],
 ]);
 
-it('retains the original exception when an operation fails', function (Closure $operation, string $name): void {
-    $previous = new RuntimeException('upstream failed');
-    $this->fakeZendesk([$previous]);
+it('reports a connection failure as a ConnectionException of the operation', function (Closure $operation, string $name): void {
+    Http::fake(['*/api/v2/*' => TestCase::zendeskCurlFailure(7)]);
 
-    try {
-        $operation();
-        $this->fail('Expected a ZendeskException.');
-    } catch (ZendeskException $exception) {
-        expect($exception->getMessage())->toContain($name)
-            ->and($exception->getPrevious())->toBe($previous);
-    }
+    $exception = $this->thrownBy($operation);
+
+    expect($exception)->toBeInstanceOf(ConnectionException::class)
+        ->and($exception->operation())->toBe($name)
+        ->and($exception->getMessage())->toContain("Zendesk operation [{$name}] failed");
 })->with('response operations');
 
 it('rejects a response without the expected resource', function (Closure $operation, string $name, string $property): void {
-    $this->fakeZendesk([[]]);
+    $this->fakeZendesk([['unrelated' => true]]);
 
-    expect($operation)->toThrow(ZendeskException::class, "Zendesk operation [{$name}] returned a response without [{$property}].");
+    $exception = $this->thrownBy($operation);
+
+    expect($exception)->toBeInstanceOf(UnexpectedResponseException::class)
+        ->and($exception->operation())->toBe($name)
+        ->and($exception->getMessage())->toContain("without [{$property}]")
+        ->and($exception->responseBody())->toBe('{"unrelated":true}');
 })->with('response operations');
 
-it('wraps failures while mapping an incomplete resource', function (Closure $operation, string $name, string $property): void {
-    $this->fakeZendesk([[$property => $property === 'tickets' ? [[]] : []]]);
+it('rejects a resource the response object cannot be built from', function (Closure $operation, string $name, string $property): void {
+    // An entry without the required fields, such as a ticket without an ID.
+    $this->fakeZendesk([[$property => $property === 'tickets' ? [['subject' => 'No ID']] : ['subject' => 'No ID']]]);
 
-    try {
-        $operation();
-        $this->fail('Expected a ZendeskException.');
-    } catch (ZendeskException $exception) {
-        expect($exception->getMessage())->toContain($name)
-            ->and($exception->getPrevious())->toBeInstanceOf(Throwable::class);
-    }
+    $exception = $this->thrownBy($operation);
+
+    expect($exception)->toBeInstanceOf(UnexpectedResponseException::class)
+        ->and($exception->operation())->toBe($name)
+        ->and($exception->getMessage())->toContain('that does not fit the expected format')
+        ->and($exception->getPrevious())->toBeInstanceOf(CannotCreateData::class);
 })->with('response operations');
 
-it('wraps HTTP errors and does not retry a rejected ticket creation', function (): void {
-    $this->fakeZendesk([new Response(422, ['Content-Type' => 'application/json'], '{"error":"RecordInvalid"}')]);
+it('rejects a field of the wrong type', function (): void {
+    $this->fakeZendesk([['ticket' => ['id' => 'not a number']]]);
 
-    try {
-        zendesk()->createTicket('Help', 'Body');
-        $this->fail('Expected a ZendeskException.');
-    } catch (ZendeskException $exception) {
-        expect($exception->getMessage())->toContain('create ticket')
-            ->and($exception->getPrevious())->toBeInstanceOf(ApiResponseException::class);
-    }
+    $exception = $this->thrownBy(fn () => zendesk()->findTicket(42));
+
+    expect($exception)->toBeInstanceOf(UnexpectedResponseException::class)
+        ->and($exception->getPrevious())->toBeInstanceOf(TypeError::class);
+});
+
+it('maps HTTP errors and does not retry a rejected ticket creation', function (): void {
+    $this->fakeZendesk([Http::response(['error' => 'RecordInvalid'], 422), ['ticket' => ['id' => 42]]]);
+
+    $exception = $this->thrownBy(fn () => zendesk()->createTicket('Help', 'Body'));
+
+    expect($exception)->toBeInstanceOf(UnprocessableException::class)
+        ->and($exception->errorCode())->toBe('RecordInvalid')
+        ->and($exception->operation())->toBe('create ticket');
     $this->assertZendeskRequest('POST', 'tickets.json');
 });
 
-it('wraps failures when deleting a ticket', function (): void {
-    $previous = new RuntimeException('upstream failed');
-    $this->fakeZendesk([$previous]);
+it('reports a connection failure when deleting a ticket', function (): void {
+    $this->fakeZendesk([TestCase::zendeskCurlFailure(28)]);
 
-    try {
-        zendesk()->deleteTicket(42);
-        $this->fail('Expected a ZendeskException.');
-    } catch (ZendeskException $exception) {
-        expect($exception->getMessage())->toContain('delete ticket')
-            ->and($exception->getPrevious())->toBe($previous);
-    }
+    $exception = $this->thrownBy(fn () => zendesk()->deleteTicket(42));
+
+    expect($exception)->toBeInstanceOf(ConnectionException::class)
+        ->and($exception)->toBeInstanceOf(ZendeskException::class)
+        ->and($exception->operation())->toBe('delete ticket')
+        ->and($exception->outcomeUnknown())->toBeTrue();
+    $this->assertZendeskRequest('DELETE', 'tickets/42.json');
 });
+
+it('turns a redirect into an ApiException without following it', function (int $status): void {
+    $this->fakeZendesk([Http::response('', $status, ['Location' => 'https://elsewhere.example/api/v2/tickets/42.json'])]);
+
+    $exception = $this->thrownBy(fn () => zendesk()->findTicket(42));
+
+    expect($exception::class)->toBe(ApiException::class)
+        ->and($exception->status())->toBe($status)
+        ->and($exception->operation())->toBe('find ticket');
+    $this->assertZendeskRequest('GET', 'tickets/42.json');
+})->with([301, 302, 307, 308]);

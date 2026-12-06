@@ -2,10 +2,27 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
+use AlexanderPoellmann\LaravelZendesk\Data\Concerns\KeepsRawPayload;
 use Spatie\LaravelData\Data;
 
+/**
+ * A Zendesk ticket. A field Zendesk did not send is null; a list it did not send is empty.
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#json-format
+ */
 class TicketResponse extends Data
 {
+    use KeepsRawPayload;
+
+    /**
+     * Lists keep their entries as Zendesk sent them, so their item type is mixed.
+     *
+     * @param  array<array-key, mixed>  $collaborator_ids
+     * @param  array<array-key, mixed>  $follower_ids
+     * @param  array<array-key, mixed>  $email_cc_ids
+     * @param  array<array-key, mixed>  $tags
+     * @param  array<array-key, mixed>  $custom_fields
+     */
     public function __construct(
         public int $id,
         public ?string $url = null,

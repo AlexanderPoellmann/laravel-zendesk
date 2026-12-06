@@ -14,8 +14,6 @@ use AlexanderPoellmann\LaravelZendesk\Actions\FindUser;
 use AlexanderPoellmann\LaravelZendesk\Actions\ListTickets;
 use AlexanderPoellmann\LaravelZendesk\Actions\UpdateTicket;
 use AlexanderPoellmann\LaravelZendesk\Actions\UploadAttachment;
-use AlexanderPoellmann\LaravelZendesk\Contracts\ControlsRetries;
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
 use AlexanderPoellmann\LaravelZendesk\Data\AttachmentData;
@@ -28,17 +26,16 @@ use AlexanderPoellmann\LaravelZendesk\Data\UserData;
 use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
 use AlexanderPoellmann\LaravelZendesk\Enums\Priorities;
 use AlexanderPoellmann\LaravelZendesk\Enums\UserRoles;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
+use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use Closure;
-use Zendesk\API\HttpClient;
+use Illuminate\Http\Client\PendingRequest;
 
-/** @mixin HttpClient */
 class Zendesk
 {
-    private bool $authenticateNextClientCall = false;
-
     public function __construct(
-        private ZendeskClientFactory $clients,
+        private RequestRunner $runner,
+        private ZendeskConnection $connection,
         private CreateAnonymousRequest $createAnonymousRequestAction,
         private CreateOrUpdateUser $createOrUpdateUserAction,
         private CreateTicket $createTicketAction,
@@ -54,49 +51,28 @@ class Zendesk
     ) {}
 
     /**
-     * Mark the next proxied raw-client call as authenticated.
+     * An authenticated request for an endpoint this package does not cover: a raw escape hatch.
      *
-     * This preserves the existing `zendesk()->authenticate()->tickets()` API
-     * without leaking authentication into later anonymous operations. The
-     * next call on this instance uses up the mark, whatever it is: a package
-     * method such as `ticket()` or `createTicket()` discards it, so it never
-     * reaches a later raw-client call.
+     * The base URL is {scheme}://{subdomain}.{hostname}[:{port}]/api/v2/, so pass paths such as
+     * "tickets/42/tags.json". The request carries the configured credentials (with
+     * client_credentials, getting it may fetch an access token) and follows no redirects.
+     * The package adds nothing else: no retries, no token refresh after a 401 and no exception
+     * mapping, so check the response yourself, for example with ->throw().
      */
-    public function authenticate(): self
+    public function http(): PendingRequest
     {
-        $this->authenticateNextClientCall = true;
-
-        return $this;
+        return $this->connection->authenticated();
     }
 
-    public function anonymousClient(): HttpClient
+    /**
+     * The same raw escape hatch as http(), without credentials.
+     *
+     * The base URL is {scheme}://{subdomain}.{hostname}[:{port}]/api/v2/; no redirects are followed, and
+     * the package adds no retries and no exception mapping.
+     */
+    public function anonymousHttp(): PendingRequest
     {
-        $this->forgetAuthentication();
-
-        return $this->clients->anonymous();
-    }
-
-    public function authenticatedClient(): HttpClient
-    {
-        $this->forgetAuthentication();
-
-        return $this->clients->authenticated();
-    }
-
-    public function __call(string $method, array $arguments): mixed
-    {
-        $authenticated = $this->authenticateNextClientCall;
-        $this->authenticateNextClientCall = false;
-
-        $client = $authenticated
-            ? $this->clients->authenticated()
-            : $this->clients->anonymous();
-
-        if (! method_exists($client, $method) && ! array_key_exists($method, HttpClient::getValidSubResources())) {
-            throw ZendeskException::badMethod($method);
-        }
-
-        return $client->{$method}(...$arguments);
+        return $this->connection->anonymous();
     }
 
     /**
@@ -113,8 +89,6 @@ class Zendesk
         ?UserRoles $role = null,
         ?string $phone = null,
     ): UserResponse {
-        $this->forgetAuthentication();
-
         return $this->createOrUpdateUserAction->execute(new UserData(
             firstName: $firstName,
             lastName: $lastName,
@@ -136,8 +110,6 @@ class Zendesk
         string $mimeType,
         string $fileName,
     ): UploadResponse {
-        $this->forgetAuthentication();
-
         return $this->uploadAttachmentAction->execute(new AttachmentData(
             filePath: $filePath,
             mimeType: $mimeType,
@@ -150,8 +122,6 @@ class Zendesk
         string $mimeType,
         string $fileName,
     ): UploadResponse {
-        $this->forgetAuthentication();
-
         return $this->uploadAttachment($filePath, $mimeType, $fileName);
     }
 
@@ -160,8 +130,6 @@ class Zendesk
         string $mimeType,
         string $fileName,
     ): UploadResponse {
-        $this->forgetAuthentication();
-
         return $this->uploadAttachmentAction->execute(new AttachmentData(
             filePath: $filePath,
             mimeType: $mimeType,
@@ -169,7 +137,10 @@ class Zendesk
         ), authenticated: true);
     }
 
-    /** @param  array<string, mixed>  $additionalAttributes */
+    /**
+     * @param  array<int, string>  $uploads
+     * @param  array<string, mixed>  $additionalAttributes
+     */
     public function createTicket(
         string $subject,
         string $body,
@@ -177,8 +148,6 @@ class Zendesk
         array $uploads = [],
         array $additionalAttributes = [],
     ): TicketResponse {
-        $this->forgetAuthentication();
-
         return $this->createTicketAction->execute(new TicketData(
             subject: $subject,
             body: $body,
@@ -190,8 +159,6 @@ class Zendesk
 
     public function createTicketFromData(TicketData $data): TicketResponse
     {
-        $this->forgetAuthentication();
-
         return $this->createTicketAction->execute($data);
     }
 
@@ -215,8 +182,6 @@ class Zendesk
         ?string $type = null,
         array $additionalAttributes = [],
     ): RequestResponse {
-        $this->forgetAuthentication();
-
         return $this->createAnonymousRequestAction->execute(new AnonymousRequestData(
             requester: new AnonymousRequesterData(
                 firstName: $firstName,
@@ -238,47 +203,35 @@ class Zendesk
 
     public function createAnonymousRequestFromData(AnonymousRequestData $data): RequestResponse
     {
-        $this->forgetAuthentication();
-
         return $this->createAnonymousRequestAction->execute($data);
     }
 
     /** @param  array<string, mixed>  $query */
     public function findTicket(int $ticketId, array $query = []): TicketResponse
     {
-        $this->forgetAuthentication();
-
         return $this->findTicketAction->execute($ticketId, $query);
     }
 
     /** @param  array<string, mixed>  $query */
     public function listTickets(array $query = []): TicketListResponse
     {
-        $this->forgetAuthentication();
-
         return $this->listTicketsAction->execute($query);
     }
 
     /** @param  array<string, mixed>  $attributes */
     public function updateTicket(int $ticketId, array $attributes): TicketResponse
     {
-        $this->forgetAuthentication();
-
         return $this->updateTicketAction->execute($ticketId, $attributes);
     }
 
     public function deleteTicket(int $ticketId): void
     {
-        $this->forgetAuthentication();
-
         $this->deleteTicketAction->execute($ticketId);
     }
 
     /** Operations on one ticket; creating the object sends no request. */
     public function ticket(int $ticketId): ZendeskTicket
     {
-        $this->forgetAuthentication();
-
         return new ZendeskTicket(
             id: $ticketId,
             findTicketAction: $this->findTicketAction,
@@ -291,34 +244,27 @@ class Zendesk
 
     public function findUser(int $userId): UserResponse
     {
-        $this->forgetAuthentication();
-
         return $this->findUserAction->execute($userId);
     }
 
     /** The user the authenticated client acts as. */
     public function currentUser(): UserResponse
     {
-        $this->forgetAuthentication();
-
         return $this->findCurrentUserAction->execute();
     }
 
     /**
-     * Run the callback with the clients' automatic retries switched off.
+     * Run the callback with automatic read retries switched off.
      *
-     * The retry middleware resends only GET and HEAD requests, after a
-     * connection error (including a response timeout) or a 408, 419 or 504
-     * response, at most twice. Every other request, such as a create, update,
-     * delete, upload or anonymous request, is sent once whether or not this
-     * method is used, so it only changes how reads behave. Use it when a read
-     * must fail on the first error instead of being resent.
+     * Only reads (GET and HEAD) are ever retried: after a connection failure, a 408 or 429
+     * response or a 5xx response, at most three attempts in all. Every other request, such as
+     * a create, update, delete, upload or anonymous request, is sent once whether or not this
+     * method is used, so it only changes how reads behave. Use it when a read must fail on the
+     * first error instead of being resent.
      *
-     * The callback receives this instance: make the calls through it, because
-     * retries are switched off only for its clients. They stay off for both
-     * clients until the callback returns or throws, so wait for any
-     * asynchronous request inside the callback. A replacement client factory
-     * must implement ControlsRetries to support this.
+     * The callback receives this instance. Retries stay off for every operation of this
+     * instance until the callback returns or throws, also in nested calls, so wait for any
+     * asynchronous work inside the callback. A rejected token is still refreshed once after a 401.
      *
      * @template TResult
      *
@@ -327,24 +273,6 @@ class Zendesk
      */
     public function withoutRetries(Closure $callback): mixed
     {
-        $this->forgetAuthentication();
-
-        if (! $this->clients instanceof ControlsRetries) {
-            throw ZendeskException::retriesCannotBeDisabled($this->clients::class);
-        }
-
-        return $this->clients->withoutRetries(fn (): mixed => $callback($this));
-    }
-
-    /**
-     * Discard an unused `authenticate()` mark.
-     *
-     * Every public method except the raw-client proxy calls this first, so a
-     * mark that a package method did not use cannot reach a later raw-client
-     * call and send it with the agent's credentials.
-     */
-    private function forgetAuthentication(): void
-    {
-        $this->authenticateNextClientCall = false;
+        return $this->runner->withoutRetries(fn (): mixed => $callback($this));
     }
 }

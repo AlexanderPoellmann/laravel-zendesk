@@ -105,6 +105,7 @@ it('fetches a token without credentials and sends it as a Bearer token', functio
         ->and($tokenRequest->header('Accept'))->toBe(['application/json'])
         ->and($tokenOptions['timeout'])->toBe(30.0)
         ->and($tokenOptions['connect_timeout'])->toBe(5.0)
+        ->and($tokenOptions['allow_redirects'])->toBeFalse()
         ->and($apiRequest->url())->toBe('https://example.zendesk.com/api/v2/users/me.json')
         ->and($apiRequest->header('Authorization'))->toBe(['Bearer access-1']);
 });

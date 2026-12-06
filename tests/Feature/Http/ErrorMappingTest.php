@@ -56,6 +56,12 @@ it('maps each status to its exception', function (int $status, string $class): v
     '503' => [503, ServerException::class],
     '504' => [504, ServerException::class],
     'unlisted 4xx' => [418, ApiException::class],
+    // Redirects are not followed, so a 3xx response is a failure as well.
+    '301' => [301, ApiException::class],
+    '302' => [302, ApiException::class],
+    '304' => [304, ApiException::class],
+    '307' => [307, ApiException::class],
+    '308' => [308, ApiException::class],
 ]);
 
 it('reads the error code and details of each Zendesk error shape', function (mixed $body, ?string $code, array $details): void {
@@ -195,8 +201,8 @@ it('leaves unknown values out of the log context', function (): void {
 });
 
 it('leaves the context of other package exceptions empty', function (): void {
-    expect(ZendeskException::badMethod('foo')->context())->toBe([])
-        ->and(ZendeskException::badMethod('foo')->operation())->toBeNull();
+    expect(ZendeskException::attachmentNotFound('foo')->context())->toBe([])
+        ->and(ZendeskException::attachmentNotFound('foo')->operation())->toBeNull();
 });
 
 it('reports whether a connection failure may have reached Zendesk', function (Closure $failure, bool $unknown): void {

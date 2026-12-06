@@ -1,18 +1,15 @@
 <?php
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ApiException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
+use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
 use AlexanderPoellmann\LaravelZendesk\Zendesk;
-use GuzzleHttp\Exception\ConnectException;
-use GuzzleHttp\Exception\RequestException;
-use GuzzleHttp\Psr7\Request;
-use GuzzleHttp\Psr7\Response;
-use Zendesk\API\HttpClient;
+use Illuminate\Support\Facades\Http;
 
 /** A response timeout: Zendesk may have processed the request, but no answer arrived. */
-function lostResponse(): ConnectException
+function lostResponse(): Closure
 {
-    return new ConnectException('Operation timed out', new Request('POST', 'https://example.zendesk.com/api/v2/tickets.json'));
+    return TestCase::zendeskCurlFailure(28, 'cURL error 28: Operation timed out');
 }
 
 /** A response that every write operation accepts, in case one is wrongly retried. */
@@ -40,6 +37,7 @@ function writeOperations(): array
         'delete ticket' => [fn (Zendesk $zendesk) => $zendesk->deleteTicket(42), 'DELETE', 'tickets/42.json'],
         'anonymous request' => [fn (Zendesk $zendesk) => $zendesk->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'), 'POST', 'requests.json'],
         'create or update user' => [fn (Zendesk $zendesk) => $zendesk->createOrUpdateUser('John', 'Doe', 'john@example.com'), 'POST', 'users/create_or_update.json'],
+        'anonymous upload' => [fn (Zendesk $zendesk, string $file) => $zendesk->uploadAttachment($file, 'text/plain', 'report.txt'), 'POST', 'uploads.json'],
         'authenticated upload' => [fn (Zendesk $zendesk, string $file) => $zendesk->uploadAuthenticatedAttachment($file, 'text/plain', 'report.txt'), 'POST', 'uploads.json'],
     ];
 }
@@ -48,7 +46,7 @@ it('retries a read after a lost response', function (): void {
     $this->fakeZendesk([lostResponse(), ['ticket' => ['id' => 42]]]);
 
     expect(zendesk()->findTicket(42)->id)->toBe(42)
-        ->and($this->zendeskHistory)->toHaveCount(2);
+        ->and($this->zendeskRequests())->toHaveCount(2);
 });
 
 it('sends a write only once after a lost response', function (Closure $operation, string $method, string $path): void {
@@ -57,80 +55,59 @@ it('sends a write only once after a lost response', function (Closure $operation
     $this->fakeZendesk([lostResponse(), anyWriteResponse()]);
 
     try {
-        expect(fn () => $operation(zendesk(), $file))->toThrow(ZendeskException::class);
+        expect(fn () => $operation(zendesk(), $file))->toThrow(ConnectionException::class);
     } finally {
-        // The real upstream client keeps an upload stream in its debug state.
-        foreach ($this->zendeskHistory as $transaction) {
-            $transaction['request']->getBody()->close();
-        }
         unlink($file);
     }
 
-    expect($this->zendeskHistory)->toHaveCount(1)
-        ->and($this->zendeskHistory[0]['request']->getMethod())->toBe($method)
-        ->and($this->zendeskHistory[0]['request']->getUri()->getPath())->toBe("/api/v2/{$path}");
+    $requests = $this->zendeskRequests();
+    expect($requests)->toHaveCount(1)
+        ->and($requests[0]->method())->toBe($method)
+        ->and($requests[0]->toPsrRequest()->getUri()->getPath())->toBe("/api/v2/{$path}");
 })->with(writeOperations());
 
-it('retries a read after a timeout status code', function (int $status): void {
-    $this->fakeZendesk([new Response($status), ['ticket' => ['id' => 42]]]);
+it('retries a read after a retryable status code', function (int $status): void {
+    $this->fakeZendesk([Http::response(null, $status), ['ticket' => ['id' => 42]]]);
 
     expect(zendesk()->findTicket(42)->id)->toBe(42)
-        ->and($this->zendeskHistory)->toHaveCount(2);
-})->with([408, 419, 504]);
+        ->and($this->zendeskRequests())->toHaveCount(2);
+})->with([408, 429, 500, 503, 504]);
 
-it('does not retry a write after a timeout status code', function (int $status): void {
-    $this->fakeZendesk([new Response($status), ['ticket' => ['id' => 42]]]);
+it('does not retry a write after a retryable status code', function (int $status): void {
+    $this->fakeZendesk([Http::response(null, $status), ['ticket' => ['id' => 42]]]);
 
-    expect(fn () => zendesk()->createTicket('Help', 'Body'))->toThrow(ZendeskException::class);
-    expect($this->zendeskHistory)->toHaveCount(1);
-})->with([408, 419, 504]);
+    expect(fn () => zendesk()->createTicket('Help', 'Body'))->toThrow(ApiException::class);
+    expect($this->zendeskRequests())->toHaveCount(1);
+})->with([408, 429, 500, 503, 504]);
 
 it('does not retry a read after another error status code', function (int $status): void {
-    $this->fakeZendesk([new Response($status), ['ticket' => ['id' => 42]]]);
+    $this->fakeZendesk([Http::response(null, $status), ['ticket' => ['id' => 42]]]);
 
-    expect(fn () => zendesk()->findTicket(42))->toThrow(ZendeskException::class);
-    expect($this->zendeskHistory)->toHaveCount(1);
-})->with([404, 500, 503]);
-
-it('does not retry a read after a transfer error that mentions ssl', function (): void {
-    $this->fakeZendesk([
-        new RequestException(
-            'cURL error 56: OpenSSL SSL_read: Connection reset by peer, errno 104',
-            new Request('GET', 'https://example.zendesk.com/api/v2/tickets/42.json'),
-        ),
-        ['ticket' => ['id' => 42]],
-    ]);
-
-    expect(fn () => zendesk()->findTicket(42))->toThrow(ZendeskException::class);
-    expect($this->zendeskHistory)->toHaveCount(1);
-});
-
-it('keeps the upstream name of the retry middleware', function (bool $authenticated): void {
-    $client = $authenticated ? zendesk()->authenticatedClient() : zendesk()->anonymousClient();
-
-    expect((string) $client->guzzle->getConfig('handler'))->toContain("Name: 'retry_handler'");
-})->with(['anonymous client' => false, 'authenticated client' => true]);
+    expect(fn () => zendesk()->findTicket(42))->toThrow(ApiException::class);
+    expect($this->zendeskRequests())->toHaveCount(1);
+})->with([400, 404, 419, 422]);
 
 it('does not retry a read inside withoutRetries', function (): void {
     $this->fakeZendesk([lostResponse(), ['ticket' => ['id' => 42]]]);
 
     expect(fn () => zendesk()->withoutRetries(fn (Zendesk $zendesk) => $zendesk->findTicket(42)))
-        ->toThrow(ZendeskException::class);
-    expect($this->zendeskHistory)->toHaveCount(1);
+        ->toThrow(ConnectionException::class);
+    expect($this->zendeskRequests())->toHaveCount(1);
 });
 
 it('sends a state-changing request only once inside withoutRetries', function (Closure $operation, string $path): void {
     $this->fakeZendesk([lostResponse(), ['ticket' => ['id' => 42], 'request' => ['id' => 42]]]);
 
-    expect(fn () => zendesk()->withoutRetries($operation))->toThrow(ZendeskException::class);
-    expect($this->zendeskHistory)->toHaveCount(1)
-        ->and($this->zendeskHistory[0]['request']->getUri()->getPath())->toBe("/api/v2/{$path}");
+    expect(fn () => zendesk()->withoutRetries($operation))->toThrow(ConnectionException::class);
+    $requests = $this->zendeskRequests();
+    expect($requests)->toHaveCount(1)
+        ->and($requests[0]->toPsrRequest()->getUri()->getPath())->toBe("/api/v2/{$path}");
 })->with([
     'authenticated ticket' => [fn (Zendesk $zendesk) => $zendesk->createTicket('Help', 'Body'), 'tickets.json'],
     'anonymous request' => [fn (Zendesk $zendesk) => $zendesk->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'), 'requests.json'],
 ]);
 
-it('passes the instance whose retries are switched off to the callback', function (): void {
+it('passes the Zendesk instance to the callback', function (): void {
     $zendesk = zendesk();
 
     expect($zendesk->withoutRetries(fn (Zendesk $received): Zendesk => $received))->toBe($zendesk);
@@ -150,7 +127,7 @@ it('returns the result and restores retries afterwards', function (bool $callbac
     }
 
     expect(zendesk()->findTicket(42)->id)->toBe(42)
-        ->and($this->zendeskHistory)->toHaveCount(3);
+        ->and($this->zendeskRequests())->toHaveCount(3);
 })->with(['callback returns' => false, 'callback throws' => true]);
 
 it('keeps retries off in nested calls until the outer call ends', function (): void {
@@ -159,39 +136,16 @@ it('keeps retries off in nested calls until the outer call ends', function (): v
     expect(fn () => zendesk()->withoutRetries(function (): void {
         zendesk()->withoutRetries(fn () => null);
         zendesk()->findTicket(42);
-    }))->toThrow(ZendeskException::class);
-    expect($this->zendeskHistory)->toHaveCount(1);
+    }))->toThrow(ConnectionException::class);
+    expect($this->zendeskRequests())->toHaveCount(1);
 });
 
 it('works without authenticated credentials', function (): void {
     config()->set('laravel-zendesk.token', null);
-    $this->fakeZendesk([lostResponse(), ['request' => ['id' => 42]]], authenticated: false);
+    $this->fakeZendesk([lostResponse(), ['request' => ['id' => 42]]]);
 
     expect(fn () => zendesk()->withoutRetries(
         fn () => zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'),
-    ))->toThrow(ZendeskException::class, 'create anonymous request');
-    expect($this->zendeskHistory)->toHaveCount(1);
-});
-
-it('refuses to run with a replacement client factory that cannot control retries', function (): void {
-    $factory = new class($this->app->make(ZendeskClientFactory::class)) implements ZendeskClientFactory
-    {
-        public function __construct(private ZendeskClientFactory $inner) {}
-
-        public function anonymous(): HttpClient
-        {
-            return $this->inner->anonymous();
-        }
-
-        public function authenticated(): HttpClient
-        {
-            return $this->inner->authenticated();
-        }
-    };
-    $called = false;
-
-    expect(fn () => $this->app->make(Zendesk::class, ['clients' => $factory])->withoutRetries(function () use (&$called): void {
-        $called = true;
-    }))->toThrow(ZendeskException::class, 'does not implement ControlsRetries');
-    expect($called)->toBeFalse();
+    ))->toThrow(ConnectionException::class, 'create anonymous request');
+    expect($this->zendeskRequests())->toHaveCount(1);
 });

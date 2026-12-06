@@ -6,16 +6,25 @@ return [
     | Zendesk connection
     |--------------------------------------------------------------------------
     |
-    | Anonymous requests only need the subdomain. Authenticated operations use
-    | either an API token with a username (basic) or an OAuth access token.
+    | Anonymous requests, such as anonymous requests and uploads, only need the
+    | subdomain. Authenticated operations use one of three modes (auth):
+    |
+    | client_credentials  An OAuth confidential client: the package fetches
+    |                     access tokens with client_id and client_secret (see
+    |                     "OAuth" below). The default and the recommended mode.
+    | token               A fixed OAuth access token in token, or the class in
+    |                     token_provider that supplies one.
+    | api_token           The agent's email address in username and an API token
+    |                     in token, sent as Basic auth. Deprecated: Zendesk
+    |                     deactivates all API tokens on 2027-04-30.
     |
     */
     'subdomain' => env('ZENDESK_SUBDOMAIN'),
+    'auth' => env('ZENDESK_AUTH_METHOD', 'client_credentials'),
+    // api_token only: the agent's email address.
     'username' => env('ZENDESK_USERNAME'),
+    // token: the OAuth access token. api_token: the API token.
     'token' => env('ZENDESK_TOKEN'),
-    // Null defers to services.zendesk.auth, then automatic authentication.
-    // New values (HTTP core): client_credentials, token, api_token.
-    'auth' => env('ZENDESK_AUTH_METHOD'),
 
     /*
     |--------------------------------------------------------------------------
@@ -44,10 +53,11 @@ return [
     */
     'scheme' => env('ZENDESK_SCHEME', 'https'),
     'hostname' => env('ZENDESK_HOSTNAME', 'zendesk.com'),
-    'port' => (int) env('ZENDESK_PORT', 443),
+    // Null uses the scheme's default port: 443 for https, 80 for http.
+    'port' => env('ZENDESK_PORT'),
     'connect_timeout' => (float) env('ZENDESK_CONNECT_TIMEOUT', 5),
     'timeout' => (float) env('ZENDESK_TIMEOUT', 30),
-    // HTTP core: the longest Retry-After, in seconds, that a retried read or
-    // token request waits for. A longer one ends the retries at once.
+    // The longest Retry-After, in seconds, that a retried read or token
+    // request waits for. A longer one ends the retries at once.
     'max_retry_wait' => env('ZENDESK_MAX_RETRY_WAIT', 10),
 ];

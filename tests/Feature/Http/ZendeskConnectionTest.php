@@ -95,6 +95,7 @@ it('includes the port in the base URL only when it is not the scheme default', f
     'http default' => ['http', 80, 'http://example.zendesk.com/api/v2/tickets.json'],
     'http custom' => ['http', 8080, 'http://example.zendesk.com:8080/api/v2/tickets.json'],
     'no port' => ['https', null, 'https://example.zendesk.com/api/v2/tickets.json'],
+    'http no port' => ['http', null, 'http://example.zendesk.com/api/v2/tickets.json'],
     'scheme case' => ['HTTPS', 443, 'https://example.zendesk.com/api/v2/tickets.json'],
 ]);
 
@@ -296,6 +297,27 @@ it('applies Http::fake() called after the connection was resolved', function ():
 
     Http::assertSentCount(2);
 });
+
+it('does not follow redirects', function (string $auth): void {
+    config()->set('laravel-zendesk.auth', $auth);
+    config()->set('laravel-zendesk.token', 'fixed-token');
+    $options = [];
+    Http::fake(function (Request $request, array $requestOptions) use (&$options) {
+        $options[] = $requestOptions['allow_redirects'] ?? 'unset';
+
+        return str_ends_with($request->url(), '/oauth/tokens')
+            ? Http::response(['access_token' => 'access-1', 'expires_in' => 1800])
+            : Http::response('', 302, ['Location' => 'https://elsewhere.example/']);
+    });
+
+    $connection = app(ZendeskConnection::class);
+    $authenticated = $connection->authenticated()->get('tickets.json');
+    $anonymous = $connection->anonymous()->get('tickets.json');
+
+    expect($options)->toBe(array_fill(0, $auth === 'client_credentials' ? 3 : 2, false))
+        ->and($authenticated->status())->toBe(302)
+        ->and($anonymous->status())->toBe(302);
+})->with(['client_credentials', 'token']);
 
 it('prevents stray requests in tests', function (): void {
     expect(fn () => app(ZendeskConnection::class)->anonymous()->get('tickets.json'))

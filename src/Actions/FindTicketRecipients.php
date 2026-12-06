@@ -2,18 +2,24 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketRecipients;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * GET /api/v2/users/show_many.json?ids=… for the requester, CCs and followers of a ticket.
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/users/users/#show-many-users
+ */
 class FindTicketRecipients
 {
+    private const string OPERATION = 'find ticket recipients';
+
     /** Zendesk's limit for ids per show_many request. */
     private const int USERS_PER_REQUEST = 100;
 
-    public function __construct(private ZendeskClientFactory $clients) {}
+    public function __construct(private RequestRunner $runner) {}
 
     public function execute(TicketResponse $ticket): TicketRecipients
     {
@@ -63,24 +69,16 @@ class FindTicketRecipients
     {
         $found = [];
 
-        try {
-            foreach (array_chunk($userIds, self::USERS_PER_REQUEST) as $chunk) {
-                $response = $this->clients->authenticated()->users()->findMany(['ids' => $chunk]);
+        foreach (array_chunk($userIds, self::USERS_PER_REQUEST) as $chunk) {
+            $response = $this->runner->send(self::OPERATION, 'GET', 'users/show_many.json', [
+                'query' => ['ids' => implode(',', $chunk)],
+            ]);
 
-                if (! isset($response->users) || ! is_array($response->users)) {
-                    throw ZendeskException::unexpectedResponse('find ticket recipients', 'users');
-                }
-
-                foreach ($response->users as $user) {
-                    if (isset($user->id) && is_string($user->email ?? null)) {
-                        $found[(int) $user->id] = $user->email;
-                    }
+            foreach ($this->runner->requireKey($response, 'users', self::OPERATION) as $user) {
+                if (is_array($user) && is_numeric($user['id'] ?? null) && is_string($user['email'] ?? null)) {
+                    $found[(int) $user['id']] = $user['email'];
                 }
             }
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('find ticket recipients', $exception);
         }
 
         $emails = [];

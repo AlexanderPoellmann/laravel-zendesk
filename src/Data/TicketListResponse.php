@@ -2,11 +2,14 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
+use AlexanderPoellmann\LaravelZendesk\Data\Concerns\KeepsRawPayload;
 use Spatie\LaravelData\Data;
 use UnexpectedValueException;
 
 class TicketListResponse extends Data
 {
+    use KeepsRawPayload;
+
     /**
      * @param  array<int, TicketResponse>  $tickets
      * @param  array<string, mixed>  $meta
@@ -21,20 +24,26 @@ class TicketListResponse extends Data
         public array $links = [],
     ) {}
 
-    public static function fromApi(object $response): self
+    /**
+     * Build the page from a decoded list response; raw() returns the whole response.
+     *
+     * @param  array<array-key, mixed>  $payload
+     *
+     * @throws UnexpectedValueException A ticket entry is not a JSON object.
+     */
+    public static function fromApi(array $payload): self
     {
-        $payload = (array) $response;
         $tickets = [];
 
-        foreach ($payload['tickets'] ?? [] as $ticket) {
-            if (! is_object($ticket) && ! is_array($ticket)) {
-                throw new UnexpectedValueException('Expected each Zendesk ticket to be an object or array.');
+        foreach (is_array($payload['tickets'] ?? null) ? $payload['tickets'] : [] as $ticket) {
+            if (! is_array($ticket)) {
+                throw new UnexpectedValueException('Expected each Zendesk ticket to be a JSON object.');
             }
 
             $tickets[] = TicketResponse::from($ticket);
         }
 
-        return new self(
+        $list = new self(
             tickets: $tickets,
             count: isset($payload['count']) ? (int) $payload['count'] : null,
             next_page: isset($payload['next_page']) ? (string) $payload['next_page'] : null,
@@ -42,5 +51,8 @@ class TicketListResponse extends Data
             meta: isset($payload['meta']) ? (array) $payload['meta'] : [],
             links: isset($payload['links']) ? (array) $payload['links'] : [],
         );
+        $list->raw = $payload;
+
+        return $list;
     }
 }

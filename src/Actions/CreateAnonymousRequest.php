@@ -2,30 +2,31 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
 use AlexanderPoellmann\LaravelZendesk\Data\RequestResponse;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * POST /api/v2/requests.json without credentials.
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/#create-request
+ */
 class CreateAnonymousRequest
 {
-    public function __construct(private ZendeskClientFactory $clients) {}
+    private const string OPERATION = 'create anonymous request';
+
+    public function __construct(private RequestRunner $runner) {}
 
     public function execute(AnonymousRequestData $data): RequestResponse
     {
-        try {
-            $response = $this->clients->anonymous()->requests()->create($data->toPayload());
+        $response = $this->runner->send(self::OPERATION, 'POST', 'requests.json', [
+            'json' => ['request' => $data->toPayload()],
+        ], authenticated: false);
 
-            if (! isset($response->request)) {
-                throw ZendeskException::unexpectedResponse('create anonymous request', 'request');
-            }
+        // Zendesk may answer a request it suspends without a "request" object: requireKey()
+        // then throws an UnexpectedResponseException with the body.
+        $request = $this->runner->requireKey($response, 'request', self::OPERATION);
 
-            return RequestResponse::from($response->request);
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('create anonymous request', $exception);
-        }
+        return $this->runner->toData($response, self::OPERATION, fn (): RequestResponse => RequestResponse::from($request));
     }
 }

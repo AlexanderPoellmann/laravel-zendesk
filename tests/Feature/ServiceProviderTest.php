@@ -1,20 +1,19 @@
 <?php
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory as ZendeskClientFactoryContract;
-use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
-use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
-use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
 use AlexanderPoellmann\LaravelZendesk\Facades\Zendesk as ZendeskFacade;
-use AlexanderPoellmann\LaravelZendesk\Support\ZendeskClientFactory;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
+use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use AlexanderPoellmann\LaravelZendesk\Zendesk;
 use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\ServiceProvider;
-use Zendesk\API\HttpClient;
 
 it('registers the package services and facade', function (): void {
-    expect(app(ZendeskClientFactoryContract::class))->toBeInstanceOf(ZendeskClientFactory::class)
-        ->and(zendesk())->toBeInstanceOf(Zendesk::class)
+    expect(zendesk())->toBeInstanceOf(Zendesk::class)
+        ->and(app(ZendeskConnection::class))->toBeInstanceOf(ZendeskConnection::class)
+        ->and(app(RequestRunner::class))->toBeInstanceOf(RequestRunner::class)
         ->and(ZendeskFacade::getFacadeRoot())->toBe(zendesk());
 });
 
@@ -32,94 +31,52 @@ it('merges and publishes the package config file', function (): void {
         ->and($published->all())->toBe([$vendorConfig => config_path('laravel-zendesk.php')]);
 });
 
-it('recreates the service and its clients for a new scope', function (): void {
+it('recreates the service, its connection and its runner for a new scope', function (): void {
     $zendesk = zendesk();
-    $factory = app(ZendeskClientFactoryContract::class);
-    $anonymous = $zendesk->anonymousClient();
-    $authenticated = $zendesk->authenticatedClient();
+    $connection = app(ZendeskConnection::class);
+    $runner = app(RequestRunner::class);
 
     app()->forgetScopedInstances();
     ZendeskFacade::clearResolvedInstances();
 
     expect(zendesk())->not->toBe($zendesk)
-        ->and(app(ZendeskClientFactoryContract::class))->not->toBe($factory)
-        ->and(zendesk()->anonymousClient())->not->toBe($anonymous)
-        ->and(zendesk()->authenticatedClient())->not->toBe($authenticated)
+        ->and(app(ZendeskConnection::class))->not->toBe($connection)
+        ->and(app(RequestRunner::class))->not->toBe($runner)
         ->and(ZendeskFacade::getFacadeRoot())->toBe(zendesk());
 });
 
-it('authenticates only the next backwards compatible raw client call', function (): void {
-    $authenticatedTickets = Mockery::mock();
-    $anonymousTickets = Mockery::mock();
+it('sends every request through a ZendeskConnection subclass bound as scoped', function (): void {
+    app()->scoped(ZendeskConnection::class, CustomisedZendeskConnection::class);
+    app()->forgetScopedInstances();
+    ZendeskFacade::clearResolvedInstances();
+    $this->fakeZendesk([['ticket' => ['id' => 42]], ['request' => ['id' => 7]]]);
 
-    $authenticatedClient = Mockery::mock(HttpClient::class);
-    $authenticatedClient->shouldReceive('tickets')->once()->andReturn($authenticatedTickets);
+    zendesk()->findTicket(42);
+    zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body');
 
-    $anonymousClient = Mockery::mock(HttpClient::class);
-    $anonymousClient->shouldReceive('tickets')->once()->andReturn($anonymousTickets);
-
-    $factory = Mockery::mock(ZendeskClientFactoryContract::class);
-    $factory->shouldReceive('authenticated')->once()->andReturn($authenticatedClient);
-    $factory->shouldReceive('anonymous')->once()->andReturn($anonymousClient);
-
-    app()->instance(ZendeskClientFactoryContract::class, $factory);
-
-    $zendesk = app(Zendesk::class);
-
-    expect($zendesk->authenticate()->tickets())->toBe($authenticatedTickets)
-        ->and($zendesk->tickets())->toBe($anonymousTickets);
+    $requests = $this->zendeskRequests();
+    expect($requests)->toHaveCount(2)
+        ->and($requests[0]->header('X-Custom'))->toBe(['yes'])
+        ->and($requests[0]->header('Authorization'))->toBe(['Bearer test-token'])
+        ->and($requests[1]->header('X-Custom'))->toBe(['yes'])
+        ->and($requests[1]->hasHeader('Authorization'))->toBeFalse();
 });
 
-/** Every public method of Zendesk except the raw-client proxy, keyed by name. */
-function packageOperations(): array
+it('gives the escape hatches the subclass requests as well', function (): void {
+    app()->scoped(ZendeskConnection::class, CustomisedZendeskConnection::class);
+    app()->forgetScopedInstances();
+    ZendeskFacade::clearResolvedInstances();
+    Http::fake(['*/api/v2/*' => Http::response(['tags' => []])]);
+
+    zendesk()->http()->get('tickets/42/tags.json');
+
+    Http::assertSent(fn (Request $request): bool => $request->header('X-Custom') === ['yes']);
+});
+
+class CustomisedZendeskConnection extends ZendeskConnection
 {
-    return [
-        'anonymousClient' => fn (Zendesk $zendesk) => $zendesk->anonymousClient(),
-        'authenticatedClient' => fn (Zendesk $zendesk) => $zendesk->authenticatedClient(),
-        'createOrUpdateUser' => fn (Zendesk $zendesk) => $zendesk->createOrUpdateUser('John', 'Doe', 'john@example.com'),
-        'uploadAttachment' => fn (Zendesk $zendesk) => $zendesk->uploadAttachment(__FILE__, 'text/plain', 'test.txt'),
-        'uploadAnonymousAttachment' => fn (Zendesk $zendesk) => $zendesk->uploadAnonymousAttachment(__FILE__, 'text/plain', 'test.txt'),
-        'uploadAuthenticatedAttachment' => fn (Zendesk $zendesk) => $zendesk->uploadAuthenticatedAttachment(__FILE__, 'text/plain', 'test.txt'),
-        'createTicket' => fn (Zendesk $zendesk) => $zendesk->createTicket('Help', 'Body'),
-        'createTicketFromData' => fn (Zendesk $zendesk) => $zendesk->createTicketFromData(new TicketData('Help', 'Body')),
-        'createAnonymousRequest' => fn (Zendesk $zendesk) => $zendesk->createAnonymousRequest('John', 'Doe', 'john@example.com', 'support@example.com', 'Help', 'Body'),
-        'createAnonymousRequestFromData' => fn (Zendesk $zendesk) => $zendesk->createAnonymousRequestFromData(new AnonymousRequestData(
-            new AnonymousRequesterData('John', 'Doe', 'john@example.com'), 'support@example.com', 'Help', 'Body',
-        )),
-        'findTicket' => fn (Zendesk $zendesk) => $zendesk->findTicket(42),
-        'listTickets' => fn (Zendesk $zendesk) => $zendesk->listTickets(),
-        'updateTicket' => fn (Zendesk $zendesk) => $zendesk->updateTicket(42, ['status' => 'solved']),
-        'deleteTicket' => fn (Zendesk $zendesk) => $zendesk->deleteTicket(42),
-        'ticket' => fn (Zendesk $zendesk) => $zendesk->ticket(42),
-        'findUser' => fn (Zendesk $zendesk) => $zendesk->findUser(55),
-        'currentUser' => fn (Zendesk $zendesk) => $zendesk->currentUser(),
-        'withoutRetries' => fn (Zendesk $zendesk) => $zendesk->withoutRetries(fn () => null),
-    ];
-}
-
-it('lists every public method of Zendesk in the authentication test', function (): void {
-    $methods = collect((new ReflectionClass(Zendesk::class))->getMethods(ReflectionMethod::IS_PUBLIC))
-        ->filter(fn (ReflectionMethod $method): bool => $method->getDeclaringClass()->getName() === Zendesk::class)
-        ->map(fn (ReflectionMethod $method): string => $method->getName())
-        ->reject(fn (string $name): bool => in_array($name, ['__construct', '__call', 'authenticate'], true))
-        ->sort()
-        ->values()
-        ->all();
-
-    expect($methods)->toBe(collect(packageOperations())->keys()->sort()->values()->all());
-});
-
-it('does not carry authenticate() past a package method to a later raw client call', function (Closure $operation): void {
-    $this->fakeZendesk(array_fill(0, 2, ['ticket' => ['id' => 42], 'tickets' => [], 'request' => ['id' => 42], 'user' => ['id' => 55]]));
-    $zendesk = zendesk();
-
-    try {
-        $operation($zendesk->authenticate());
-    } catch (ZendeskException) {
-        // Only what the next raw client call sends matters here.
+    public function anonymous(): PendingRequest
+    {
+        return parent::anonymous()->withHeaders(['X-Custom' => 'yes']);
     }
-
-    $zendesk->tickets()->find(7);
-
-    expect(end($this->zendeskHistory)['request']->getHeaderLine('Authorization'))->toBe('');
-})->with(fn (): array => array_map(fn (Closure $operation): array => [$operation], packageOperations()));
+}

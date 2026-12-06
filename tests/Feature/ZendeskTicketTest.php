@@ -2,8 +2,12 @@
 
 use AlexanderPoellmann\LaravelZendesk\Data\CommentResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use GuzzleHttp\Psr7\Response;
+use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
 
 function recipientUser(int $id, ?string $email): array
 {
@@ -19,14 +23,14 @@ it('rejects a ticket ID that is not positive without sending a request', functio
     $this->fakeZendesk([]);
 
     expect(fn () => zendesk()->ticket($id))->toThrow(InvalidArgumentException::class);
-    expect($this->zendeskHistory)->toBe([]);
+    Http::assertNothingSent();
 })->with([0, -1]);
 
 it('finds, updates and deletes the ticket it was created for', function (): void {
     $this->fakeZendesk([
         ['ticket' => ['id' => 42, 'status' => 'open']],
         ['ticket' => ['id' => 42, 'status' => 'pending']],
-        new Response(204),
+        Http::response(null, 204),
     ]);
     $ticket = zendesk()->ticket(42);
 
@@ -35,11 +39,12 @@ it('finds, updates and deletes the ticket it was created for', function (): void
         ->and($ticket->update(['status' => 'pending'])->status)->toBe('pending');
     $ticket->delete();
 
+    $requests = $this->zendeskRequests();
     expect(array_map(
-        fn (array $entry): string => $entry['request']->getMethod().' '.$entry['request']->getUri()->getPath(),
-        $this->zendeskHistory,
+        fn (Request $request): string => $request->method().' '.$request->toPsrRequest()->getUri()->getPath(),
+        $requests,
     ))->toBe(['GET /api/v2/tickets/42.json', 'PUT /api/v2/tickets/42.json', 'DELETE /api/v2/tickets/42.json']);
-    expect($this->zendeskHistory[0]['request']->getUri()->getQuery())->toBe('include=users');
+    expect($requests[0]->toPsrRequest()->getUri()->getQuery())->toBe('include=users');
 });
 
 it('reads the requester, CCs and followers of a loaded ticket with one user request', function (): void {
@@ -59,7 +64,8 @@ it('reads the requester, CCs and followers of a loaded ticket with one user requ
         'follower_emails' => [20 => 'follower@example.com'],
     ]);
     $request = $this->assertZendeskRequest('GET', 'users/show_many.json');
-    expect(rawurldecode($request->getUri()->getQuery()))->toBe('ids=10,12,11,20');
+    // Commas unencoded, as v0.2 sent them.
+    expect($request->toPsrRequest()->getUri()->getQuery())->toBe('ids=10,12,11,20');
 });
 
 it('asks for a user once when they have several roles on the ticket', function (): void {
@@ -70,7 +76,7 @@ it('asks for a user once when they have several roles on the ticket', function (
     expect($recipients->cc_emails)->toBe([10 => 'requester@example.com', 11 => 'agent@example.com'])
         ->and($recipients->follower_emails)->toBe([11 => 'agent@example.com']);
     $request = $this->assertZendeskRequest('GET', 'users/show_many.json');
-    expect(rawurldecode($request->getUri()->getQuery()))->toBe('ids=10,11');
+    expect($request->toPsrRequest()->getUri()->getQuery())->toBe('ids=10,11');
 });
 
 it('loads the ticket first when no loaded ticket is given', function (): void {
@@ -81,10 +87,11 @@ it('loads the ticket first when no loaded ticket is given', function (): void {
 
     $recipients = zendesk()->ticket(42)->recipients();
 
+    $requests = $this->zendeskRequests();
     expect($recipients->requester_email)->toBe('requester@example.com')
         ->and($recipients->cc_emails)->toBe([])
-        ->and($this->zendeskHistory)->toHaveCount(2)
-        ->and($this->zendeskHistory[0]['request']->getUri()->getPath())->toBe('/api/v2/tickets/42.json');
+        ->and($requests)->toHaveCount(2)
+        ->and($requests[0]->toPsrRequest()->getUri()->getPath())->toBe('/api/v2/tickets/42.json');
 });
 
 it('asks for at most 100 users per request', function (): void {
@@ -96,7 +103,7 @@ it('asks for at most 100 users per request', function (): void {
     $recipients = zendesk()->ticket(42)->recipients(loadedTicket(['email_cc_ids' => range(101, 250)]));
 
     expect($recipients->cc_emails)->toHaveCount(150)
-        ->and($this->zendeskHistory)->toHaveCount(2);
+        ->and($this->zendeskRequests())->toHaveCount(2);
 });
 
 it('trims and lowercases a valid email address', function (): void {
@@ -123,7 +130,7 @@ it('refuses a loaded ticket that is a different ticket', function (): void {
 
     expect(fn () => zendesk()->ticket(42)->recipients(TicketResponse::from(['id' => 43, 'requester_id' => 10])))
         ->toThrow(InvalidArgumentException::class);
-    expect($this->zendeskHistory)->toBe([]);
+    Http::assertNothingSent();
 });
 
 it('finds the newest comment with the body on a later page', function (): void {
@@ -141,11 +148,13 @@ it('finds the newest comment with the body on a later page', function (): void {
         ->and($comment->id)->toBe(502)
         ->and($comment->public)->toBeTrue()
         ->and($comment->author_id)->toBe(55)
-        ->and($comment->attachments)->toBe([['id' => 301, 'file_name' => 'report.pdf']]);
-    parse_str($this->zendeskHistory[1]['request']->getUri()->getQuery(), $query);
+        ->and($comment->attachments)->toBe([['id' => 301, 'file_name' => 'report.pdf']])
+        ->and($comment->raw())->toBe(['id' => 502, 'body' => 'Here is the report.', 'public' => true, 'author_id' => 55, 'attachments' => [['id' => 301, 'file_name' => 'report.pdf']]]);
+    $request = $this->zendeskRequests()[1];
 
-    expect($query)->toMatchArray(['page' => '2', 'per_page' => '100', 'sort_order' => 'desc'])
-        ->and($this->zendeskHistory[1]['request']->getUri()->getPath())->toBe('/api/v2/tickets/42/comments.json');
+    // ticket_id is redundant, but v0.2 sent it as well.
+    expect($request->toPsrRequest()->getUri()->getQuery())->toBe('page=2&per_page=100&sort_order=desc&ticket_id=42')
+        ->and($request->toPsrRequest()->getUri()->getPath())->toBe('/api/v2/tickets/42/comments.json');
 });
 
 it('matches the comment ID as well when one is given', function (): void {
@@ -161,7 +170,7 @@ it('returns null when no comment matches within the searched pages', function (i
     $this->fakeZendesk($pages);
 
     expect(zendesk()->ticket(42)->findComment('Here is the report.', maxPages: $maxPages))->toBeNull()
-        ->and($this->zendeskHistory)->toHaveCount($requests);
+        ->and($this->zendeskRequests())->toHaveCount($requests);
 })->with([
     'last page reached' => [5, [['comments' => [['id' => 1, 'body' => 'Other']], 'next_page' => null]], 1],
     'page limit reached' => [2, [
@@ -170,24 +179,28 @@ it('returns null when no comment matches within the searched pages', function (i
     ], 2],
 ]);
 
-it('rejects a comment page without comments', function (): void {
-    $this->fakeZendesk([[]]);
+it('refuses to search fewer than one page without sending a request', function (): void {
+    $this->fakeZendesk([]);
 
-    expect(fn () => zendesk()->ticket(42)->findComment('Here is the report.'))
-        ->toThrow(ZendeskException::class, 'Zendesk operation [find ticket comment] returned a response without [comments].');
+    expect(fn () => zendesk()->ticket(42)->findComment('Here is the report.', maxPages: 0))
+        ->toThrow(InvalidArgumentException::class, 'At least one page of comments must be searched, [0] given.');
+    Http::assertNothingSent();
 });
 
-it('keeps the original exception when a ticket lookup fails', function (Closure $operation, string $name): void {
-    $previous = new RuntimeException('upstream failed');
-    $this->fakeZendesk([$previous]);
+it('rejects a comment page without comments', function (): void {
+    $this->fakeZendesk([['next_page' => null]]);
 
-    try {
-        $operation();
-        $this->fail('Expected a ZendeskException.');
-    } catch (ZendeskException $exception) {
-        expect($exception->getMessage())->toContain($name)
-            ->and($exception->getPrevious())->toBe($previous);
-    }
+    expect(fn () => zendesk()->ticket(42)->findComment('Here is the report.'))
+        ->toThrow(UnexpectedResponseException::class, 'without [comments]');
+});
+
+it('reports a failed ticket lookup as the operation that failed', function (Closure $operation, string $name): void {
+    Http::fake(['*/api/v2/*' => TestCase::zendeskCurlFailure(7)]);
+
+    $exception = $this->thrownBy($operation);
+
+    expect($exception)->toBeInstanceOf(ConnectionException::class)
+        ->and($exception->operation())->toBe($name);
 })->with([
     'recipients' => [fn () => zendesk()->ticket(42)->recipients(loadedTicket()), 'find ticket recipients'],
     'comment' => [fn () => zendesk()->ticket(42)->findComment('Here is the report.'), 'find ticket comment'],

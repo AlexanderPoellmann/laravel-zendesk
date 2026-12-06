@@ -22,7 +22,16 @@ use InvalidArgumentException;
  *
  * Config is read and validated on first use: anonymous requests need only the subdomain.
  * The HTTP client factory is resolved for every request, so Http::fake() applies even
- * when it is called after this connection was resolved.
+ * when it is called after this connection was resolved. No request follows redirects.
+ *
+ * To customise requests, such as adding a header, a proxy or middleware, extend this class
+ * and bind the subclass as scoped in a service provider's register() method:
+ *
+ *     $this->app->scoped(ZendeskConnection::class, MyConnection::class);
+ *
+ * Override anonymous() for every API request: authenticated() builds on it. Call the parent
+ * method and change the PendingRequest it returns. The client_credentials token request does
+ * not use these methods.
  */
 class ZendeskConnection
 {
@@ -60,7 +69,7 @@ class ZendeskConnection
     ) {}
 
     /**
-     * A JSON request to {origin}/api/v2/ without credentials.
+     * A JSON request to {origin}/api/v2/ without credentials that does not follow redirects.
      */
     public function anonymous(): PendingRequest
     {
@@ -68,7 +77,9 @@ class ZendeskConnection
     }
 
     /**
-     * A JSON request to {origin}/api/v2/ with the configured credentials.
+     * A JSON request to {origin}/api/v2/ with the configured credentials that does not follow redirects.
+     *
+     * Built on anonymous(). With client_credentials this fetches an access token unless one is cached.
      */
     public function authenticated(): PendingRequest
     {
@@ -161,6 +172,7 @@ class ZendeskConnection
             ->createPendingRequest()
             ->acceptJson()
             ->asJson()
+            ->withoutRedirecting()
             ->timeout($this->timeout)
             ->connectTimeout($this->connectTimeout);
     }

@@ -2,30 +2,35 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * POST /api/v2/tickets.json
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#create-ticket
+ */
 class CreateTicket
 {
-    public function __construct(private ZendeskClientFactory $clients) {}
+    private const string OPERATION = 'create ticket';
+
+    public function __construct(private RequestRunner $runner) {}
 
     public function execute(TicketData $data): TicketResponse
     {
-        try {
-            $response = $this->clients->authenticated()->tickets()->create($data->toPayload());
+        $payload = $data->toPayload();
+        $options = ['json' => ['ticket' => $payload]];
 
-            if (! isset($response->ticket)) {
-                throw ZendeskException::unexpectedResponse('create ticket', 'ticket');
-            }
-
-            return TicketResponse::from($response->ticket);
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('create ticket', $exception);
+        // As in v0.2: a truthy "async" attribute also asks for asynchronous creation in the query.
+        // See https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#create-ticket-asynchronously
+        if (isset($payload['async']) && $payload['async'] == true) {
+            $options['query'] = ['async' => true];
         }
+
+        $response = $this->runner->send(self::OPERATION, 'POST', 'tickets.json', $options);
+        $ticket = $this->runner->requireKey($response, 'ticket', self::OPERATION);
+
+        return $this->runner->toData($response, self::OPERATION, fn (): TicketResponse => TicketResponse::from($ticket));
     }
 }

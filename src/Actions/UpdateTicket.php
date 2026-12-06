@@ -2,30 +2,28 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * PUT /api/v2/tickets/{id}.json
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#update-ticket
+ */
 class UpdateTicket
 {
-    public function __construct(private ZendeskClientFactory $clients) {}
+    private const string OPERATION = 'update ticket';
+
+    public function __construct(private RequestRunner $runner) {}
 
     /** @param  array<string, mixed>  $attributes */
     public function execute(int $ticketId, array $attributes): TicketResponse
     {
-        try {
-            $response = $this->clients->authenticated()->tickets()->update($ticketId, $attributes);
+        $response = $this->runner->send(self::OPERATION, 'PUT', "tickets/{$ticketId}.json", [
+            'json' => ['ticket' => $attributes],
+        ]);
+        $ticket = $this->runner->requireKey($response, 'ticket', self::OPERATION);
 
-            if (! isset($response->ticket)) {
-                throw ZendeskException::unexpectedResponse('update ticket', 'ticket');
-            }
-
-            return TicketResponse::from($response->ticket);
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('update ticket', $exception);
-        }
+        return $this->runner->toData($response, self::OPERATION, fn (): TicketResponse => TicketResponse::from($ticket));
     }
 }

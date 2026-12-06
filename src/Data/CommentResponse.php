@@ -2,6 +2,7 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
+use AlexanderPoellmann\LaravelZendesk\Data\Concerns\KeepsRawPayload;
 use Spatie\LaravelData\Data;
 
 /**
@@ -9,6 +10,8 @@ use Spatie\LaravelData\Data;
  */
 class CommentResponse extends Data
 {
+    use KeepsRawPayload;
+
     /**
      * @param  array<int, array<string, mixed>>  $attachments
      * @param  array<string, mixed>  $via

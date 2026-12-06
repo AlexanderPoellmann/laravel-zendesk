@@ -2,30 +2,28 @@
 
 namespace AlexanderPoellmann\LaravelZendesk\Actions;
 
-use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory;
 use AlexanderPoellmann\LaravelZendesk\Data\UserData;
 use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
-use Throwable;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 
+/**
+ * POST /api/v2/users/create_or_update.json
+ *
+ * @see https://developer.zendesk.com/api-reference/ticketing/users/users/#create-or-update-user
+ */
 class CreateOrUpdateUser
 {
-    public function __construct(private ZendeskClientFactory $clients) {}
+    private const string OPERATION = 'create or update user';
+
+    public function __construct(private RequestRunner $runner) {}
 
     public function execute(UserData $data): UserResponse
     {
-        try {
-            $response = $this->clients->authenticated()->users()->createOrUpdate($data->toPayload());
+        $response = $this->runner->send(self::OPERATION, 'POST', 'users/create_or_update.json', [
+            'json' => ['user' => $data->toPayload()],
+        ]);
+        $user = $this->runner->requireKey($response, 'user', self::OPERATION);
 
-            if (! isset($response->user)) {
-                throw ZendeskException::unexpectedResponse('create or update user', 'user');
-            }
-
-            return UserResponse::from($response->user);
-        } catch (ZendeskException $exception) {
-            throw $exception;
-        } catch (Throwable $exception) {
-            throw ZendeskException::requestFailed('create or update user', $exception);
-        }
+        return $this->runner->toData($response, self::OPERATION, fn (): UserResponse => UserResponse::from($user));
     }
 }

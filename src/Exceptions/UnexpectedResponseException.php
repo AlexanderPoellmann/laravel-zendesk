@@ -4,6 +4,7 @@ namespace AlexanderPoellmann\LaravelZendesk\Exceptions;
 
 use AlexanderPoellmann\LaravelZendesk\Http\ErrorMapper;
 use Illuminate\Http\Client\Response;
+use Throwable;
 
 /**
  * Zendesk answered with 2xx, but the body is not what the operation needs.
@@ -19,6 +20,7 @@ class UnexpectedResponseException extends ZendeskException
     /**
      * @param  string  $problem  What is wrong with the body, such as "without [ticket]".
      * @param  list<string>  $redact  Credentials sent with the request, never printed.
+     * @param  Throwable|null  $previous  Why the body could not be used, such as a mapping error.
      */
     public static function fromResponse(
         string $operation,
@@ -27,13 +29,14 @@ class UnexpectedResponseException extends ZendeskException
         Response $response,
         string $problem,
         array $redact = [],
+        ?Throwable $previous = null,
     ): static {
         $body = $response->body();
         $requestId = ErrorMapper::requestId($response, $redact);
         $message = self::headline($operation, $method, $url, $response, $requestId)
             ." {$problem}: ".ErrorMapper::body($body, $response->header('Content-Type'), $redact);
 
-        $exception = new static(ErrorMapper::redact($message, $redact), $response->status());
+        $exception = new static(ErrorMapper::redact($message, $redact), $response->status(), $previous);
         $exception->forRequest($operation, $method, $url);
         $exception->status = $response->status();
         $exception->requestId = $requestId;
