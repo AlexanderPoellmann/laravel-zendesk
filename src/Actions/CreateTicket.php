@@ -22,7 +22,7 @@ class CreateTicket
         $payload = $data->toPayload();
         $options = ['json' => ['ticket' => $payload]];
 
-        // As in v0.2: a truthy "async" attribute also asks for asynchronous creation in the query.
+        // A truthy "async" attribute also asks for asynchronous creation in the query.
         // See https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#create-ticket-asynchronously
         if (isset($payload['async']) && $payload['async'] == true) {
             $options['query'] = ['async' => true];

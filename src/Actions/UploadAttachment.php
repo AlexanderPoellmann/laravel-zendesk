@@ -16,7 +16,7 @@ class UploadAttachment
 {
     private const string OPERATION = 'upload attachment';
 
-    /** The type v0.2 sent for every upload; used only when no MIME type is given. */
+    /** The Content-Type sent when no MIME type is given. */
     private const string FALLBACK_CONTENT_TYPE = 'application/binary';
 
     public function __construct(private RequestRunner $runner) {}

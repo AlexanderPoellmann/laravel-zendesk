@@ -63,8 +63,7 @@ return [
     // The longest Retry-After, in seconds, that a retried read or token
     // request waits for. A longer one ends the retries at once.
     'max_retry_wait' => env('ZENDESK_MAX_RETRY_WAIT', 10),
-    // Seconds from the start of the first attempt by which every retry of a
-    // read or token request ends: a retry starts only with at least 1 second
-    // left after its wait, and that time left is its timeout. 0 turns retries off.
+    // Total time in seconds for retrying a read or the token request; 0 turns
+    // retries off.
     'max_retry_duration' => env('ZENDESK_MAX_RETRY_DURATION', 20),
 ];

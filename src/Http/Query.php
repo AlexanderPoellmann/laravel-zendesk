@@ -6,12 +6,11 @@ use InvalidArgumentException;
 use Stringable;
 
 /**
- * Builds query strings byte for byte as v0.2 sent them through the upstream client
- * (Guzzle's Uri::withQueryValue()), so the port to Laravel's HTTP client changes nothing on the wire.
+ * Builds query strings with the encoding of Guzzle's Uri::withQueryValue().
  *
  * Keys and values keep RFC 3986 unreserved characters, sub-delimiters (such as the comma in
- * "ids=1,2,3") and ":@/?" as they are; "=", "&" and "+" are percent-encoded, every other byte is
- * percent-encoded, and an existing "%XX" escape is left alone.
+ * "ids=1,2,3") and ":@/?" as they are. "=", "&", "+" and every other byte are percent-encoded;
+ * an existing "%XX" escape is left alone.
  *
  * @internal
  */

@@ -10,15 +10,10 @@ use Spatie\LaravelData\Support\DataConfig;
  * Keeps the payload a response object was built from, available as raw() but never in
  * toArray() or toJson(): only public properties are transformed.
  *
- * raw() is filled through laravel-data's magical creation: every creation from a single array
- * calls fromArray(), so from(), collect(), factory()->from(), validateAndCreate() and nested
- * data objects or collections of this class all keep their payload. It stays empty when
- * magical creation is switched off (factory()->withoutMagicalCreation() or
- * ignoreMagicalMethod('fromArray')), for several payloads (from($a, $b)), for a payload that
- * is not an array (such as a Collection or a model), and for an object built with `new`.
- *
- * A pipe in pipeline() cannot do this: pipes run before the object exists and laravel-data
- * only assigns public properties, so raw() would have to be public and part of toArray().
+ * raw() is filled whenever laravel-data creates the object from a single array, which goes
+ * through fromArray(): from(), collect(), factory()->from(), validateAndCreate() and nested data
+ * objects all keep their payload. It stays empty for an object built with `new`, from several
+ * payloads or from something other than an array, and with magical creation switched off.
  *
  * @see https://spatie.be/docs/laravel-data/v4/as-a-data-transfer-object/creating-a-data-object
  */

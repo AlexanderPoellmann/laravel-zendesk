@@ -266,8 +266,8 @@ class ZendeskConnection
 
     /**
      * What print_r() and var_dump() show: the API token redacted, the container and the config
-     * repository left out. The token provider shows its own redacted __debugInfo(). Symfony's
-     * dump() lists the real properties as well, so it is not covered.
+     * repository left out. The token provider shows its own redacted __debugInfo(). Not covered:
+     * Symfony's dump(), which also lists the real properties.
      *
      * @return array<string, mixed>
      */

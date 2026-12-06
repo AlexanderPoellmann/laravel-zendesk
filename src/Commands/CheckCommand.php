@@ -16,18 +16,15 @@ use Throwable;
  * php artisan zendesk:check: validates the configuration, logs in and loads the authenticated
  * user, so a missing or wrong setting shows up right after a deploy.
  *
- * With client_credentials it fetches a new token, never the cached one, and loads the user with
- * that token: the cache key leaves out the client secret, so a cached token proves nothing about
- * a secret changed since. The new token is neither cached nor used for anything else.
- *
- * Prints no secret, access token, API token, client ID or username. A failure prints the
- * exception class and its message, which the package keeps free of credentials.
+ * With client_credentials it loads the user with a new token instead of the cached one (see
+ * ClientCredentialsTokenProvider::fetchFresh()). The new token is neither cached nor used for
+ * anything else.
  */
 class CheckCommand extends Command
 {
     protected $signature = 'zendesk:check';
 
-    protected $description = 'Check the Zendesk configuration and credentials: validate the settings, get a token and load the authenticated user';
+    protected $description = 'Validate the Zendesk configuration and log in to test the credentials';
 
     private const array LABELS = [
         'subdomain' => 'Subdomain',

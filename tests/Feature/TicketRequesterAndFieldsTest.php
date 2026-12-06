@@ -7,7 +7,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
 /*
- * Section 1 and 2 of round 5: the requester of a new ticket and the named ticket fields.
+ * The requester of a new ticket and the named ticket fields.
  * https://developer.zendesk.com/documentation/ticketing/managing-tickets/creating-and-updating-tickets/#creating-a-ticket-with-a-new-requester
  * https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#json-format
  */
