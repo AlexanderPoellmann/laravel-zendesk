@@ -23,7 +23,19 @@ ZENDESK_SCOPE="tickets:read tickets:write users:read"   # default: "read write"
 ZENDESK_TOKEN_LIFETIME=1800                              # seconds, 300 to 172800
 ZENDESK_TOKEN_CACHE_STORE=redis                          # default: the default cache store
 ZENDESK_MAX_RETRY_WAIT=10                                # seconds
+ZENDESK_MAX_RETRY_DURATION=20                            # seconds; 0 turns retries off
 ```
+
+**After deploying, run `php artisan zendesk:check`.** It validates the configuration, logs in and loads the authenticated user, and exits with 1 and the reason if anything is wrong, so a missing or wrong setting shows up at once and not on the first contact form. It prints no secret or token (README: [Checking the configuration](README.md#checking-the-configuration-zendeskcheck)).
+
+**Values are validated.** These used to be accepted and failed later, or silently did something else; now they throw a `ConfigurationException` that names the variable:
+
+| Variable | Now required |
+|---|---|
+| `ZENDESK_SUBDOMAIN` | Only the subdomain, such as `acme`: letters, digits and hyphens. `acme.zendesk.com` or a URL is rejected with a hint to set `ZENDESK_SUBDOMAIN=acme`. Upper case is lowercased. |
+| `ZENDESK_HOSTNAME` | A plain hostname such as `zendesk.com`: no scheme, port, path, `@`, `#`, `?` or whitespace. |
+| `ZENDESK_TIMEOUT`, `ZENDESK_CONNECT_TIMEOUT` | A number greater than 0. 0.2 cast a non-numeric value to `0`, which Guzzle reads as no timeout at all. |
+| `ZENDESK_PORT` | Empty, or a whole number from 1 to 65535. |
 
 `ZENDESK_AUTH_METHOD` takes new values. The 0.2 values now throw a `ConfigurationException` whose message names the replacement:
 
@@ -45,7 +57,7 @@ ZENDESK_MAX_RETRY_WAIT=10                                # seconds
 | `username` | `ZENDESK_USERNAME` (`api_token` only) |
 | `token` | `ZENDESK_TOKEN` (`token` or `api_token`); with `client_credentials`, `ZENDESK_CLIENT_ID` and `ZENDESK_CLIENT_SECRET` instead |
 
-If you published `config/laravel-zendesk.php` in 0.2, publish it again (`php artisan vendor:publish --tag="zendesk-config" --force`) or add the new keys by hand: `client_id`, `client_secret`, `scope`, `token_lifetime`, `token_cache_store`, `token_provider` and `max_retry_wait`.
+If you published `config/laravel-zendesk.php` in 0.2, publish it again (`php artisan vendor:publish --tag="zendesk-config" --force`) or add the new keys by hand: `client_id`, `client_secret`, `scope`, `token_lifetime`, `token_cache_store`, `token_provider`, `max_retry_wait` and `max_retry_duration`. Also remove the `(int)` and `(float)` casts from `port`, `connect_timeout` and `timeout`: the package validates the raw values and names an invalid one, which a cast would hide (a non-numeric timeout cast to `0` is rejected as `[0]`).
 
 **`port` defaults to the scheme's port.** `ZENDESK_PORT` used to default to 443, also for `http`. It now defaults to `null`: 443 for `https`, 80 for `http`. Set it only for a non-standard port.
 
@@ -112,6 +124,8 @@ At runtime the old and new enum names are the same class, but PHPStan sees two t
 
 ### 4. Behaviour changes
 
+- **Input objects are immutable.** Every property of `TicketData`, `TicketRequesterData`, `CommentData`, `AnonymousRequestData`, `AnonymousRequesterData`, `UserData` and `AttachmentData` is `public readonly`: assigning one after construction, such as `$data->subject = '...'`, throws an `Error`. Build a new object instead. The response objects (`TicketResponse` and the others) are unchanged.
+- **`additionalAttributes['comment']`.** On `TicketData` and `AnonymousRequestData` a `comment` in `additionalAttributes` must be an array of comment fields, such as `['public' => false]`; anything else throws an `InvalidArgumentException` naming the key. Pass the comment text as `body`.
 - **Priority.** `TicketData` and `AnonymousRequestData` no longer send `priority: normal` by default. Without a priority, none is sent and Zendesk's default applies; a `priority` in `additionalAttributes` is then sent as given.
 - **Names.** `firstName` and `lastName` are still sent as "Last, First". When one part is empty, only the other is sent, without a stray comma. Pass `name:` to send a name as it is (README: [Name format](README.md#name-format)).
 - **Recipient and type.** A `null` or empty `recipientEmailAddress` and an empty `type` are left out of an anonymous request.
@@ -119,9 +133,9 @@ At runtime the old and new enum names are the same class, but PHPStan sees two t
 - **Requesters and users.** `UserData` and `AnonymousRequesterData` throw an `InvalidArgumentException` without a usable name or with an empty email address; 0.2 sent the name `", "`. This also applies to the deprecated `createOrUpdateUser()` and `createAnonymousRequest()`.
 - **Upload MIME type.** Uploads send the given MIME type as `Content-Type` instead of `application/binary`. Only an empty MIME type still sends `application/binary`.
 - **Base URL.** Requests go to `{scheme}://{subdomain}.{hostname}[:{port}]/api/v2/`, by default `https://{subdomain}.zendesk.com/api/v2/`. The port is part of the URL only when it differs from the scheme's (see `port` above).
-- **Response objects.** A field Zendesk did not send is `null` instead of an invented default: `UserResponse::$role` is no longer `end-user`, `$verified`, `$active` and `$suspended` are no longer `false`, `$restricted_agent` is no longer `true`, and `RequestResponse::$is_public` is no longer `false`. `UserResponse::isActiveAgent()` treats a missing field as "no". Every response object has `raw()` with the whole payload.
+- **Response objects.** A field Zendesk did not send is `null` instead of an invented default: `UserResponse::$role` is no longer `end-user`, `$verified`, `$active` and `$suspended` are no longer `false`, `$restricted_agent` is no longer `true`, and `RequestResponse::$is_public` is no longer `false`. `UserResponse::isActiveAgent()` treats a missing field as "no". Every response object has `raw()` with the whole payload, also when built with `from()`, `collect()` or `factory()->from()` and when nested in another data object.
 - **Exceptions.** Failures throw typed subclasses of `ZendeskException` (`ApiException` and its subclasses, `ConnectionException`, `UnexpectedResponseException`, `ConfigurationException`) instead of a `ZendeskException` wrapping the upstream exception. `catch (ZendeskException $e)` still catches everything. Messages have a new format: `Zendesk operation [find ticket] failed: GET https://acme.zendesk.com/api/v2/tickets/42.json returned 404 Not Found (RecordNotFound) [request abc123]: {...}`. If you match on message text, match on the exception class, `status()` or `errorCode()` instead.
-- **Retries.** Reads (`GET`, `HEAD`) are retried after a connection failure or a 408, 429 or 5xx response, with at most 3 attempts in all, honouring `Retry-After` up to `ZENDESK_MAX_RETRY_WAIT`. They are no longer retried after a 419. Writes are never retried. A rejected `client_credentials` token is replaced once after a 401 and the request is sent again (README: [Retries](README.md#retries)).
+- **Retries.** Reads (`GET`, `HEAD`) are retried after a connection failure or a 408, 429 or 5xx response, with at most 3 attempts in all, honouring `Retry-After` up to `ZENDESK_MAX_RETRY_WAIT`, and no retry starts more than `ZENDESK_MAX_RETRY_DURATION` seconds (20 by default) after the first attempt, so a read with the default 30-second timeout takes at most about 50 seconds. They are no longer retried after a 419. Writes are never retried. A rejected `client_credentials` token is replaced once after a 401 and the request is sent again (README: [Retries](README.md#retries)).
 - **Redirects.** No request follows redirects; a 3xx response throws an `ApiException`.
 - **Uploads.** The whole file is read into memory before it is sent.
 - **User-Agent.** Requests carry the User-Agent of Laravel's HTTP client (Guzzle's) instead of the upstream client's.
@@ -149,4 +163,4 @@ expect(zendesk()->ticket(42)->find()->status)->toBe('open');
 The token is cached in your cache store, so use one that needs no setup in tests, such as `CACHE_STORE=array`. To skip the token request, run your tests with `ZENDESK_AUTH_METHOD=token` and `ZENDESK_TOKEN=test-token`.
 
 - **`findComment()` fakes** must use cursor pagination: a page with more comments after it needs `"meta": {"has_more": true, "after_cursor": "..."}`. A page without `meta.has_more: true` is the last one, and `meta.has_more` without `meta.after_cursor` throws an `UnexpectedResponseException`.
-- **401 responses.** With `client_credentials` or a `token_provider`, a faked 401 makes the package forget the token and get a new one. If the new token differs from the rejected one, for example because the token fake returns a sequence, the request is sent once more, also inside `withoutRetries()`, so a test of that path needs a second API response. A token fake that always returns the same token gets no resend, and the 401 throws an `AuthenticationException` at once.
+- **401 responses.** With `client_credentials` or a `token_provider`, a faked 401 makes the package forget the rejected token (`forget($rejected)`) and get a token again. If the new token differs from the rejected one, for example because the token fake returns a sequence, the request is sent once more, also inside `withoutRetries()`, so a test of that path needs a second API response. A token fake that always returns the same token gets no resend, and the 401 throws an `AuthenticationException` at once.

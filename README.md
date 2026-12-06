@@ -50,7 +50,7 @@ php artisan vendor:publish --tag="zendesk-config"
 
 | Config key | Environment variable | Default | Meaning |
 |---|---|---|---|
-| `subdomain` | `ZENDESK_SUBDOMAIN` | none (required) | Your Zendesk subdomain: `acme` for `acme.zendesk.com`. Anonymous requests and uploads need nothing else. |
+| `subdomain` | `ZENDESK_SUBDOMAIN` | none (required) | Only your Zendesk subdomain: `acme` for `acme.zendesk.com`. Letters, digits and hyphens; trimmed and lowercased. Anonymous requests and uploads need nothing else. |
 | `auth` | `ZENDESK_AUTH_METHOD` | `client_credentials` | How authenticated requests log in: `client_credentials`, `token` or `api_token` (deprecated). See [Authentication](#authentication). |
 | `username` | `ZENDESK_USERNAME` | `null` | `api_token` only: the agent's email address. |
 | `token` | `ZENDESK_TOKEN` | `null` | `token`: a fixed OAuth access token. `api_token`: the API token. |
@@ -61,13 +61,37 @@ php artisan vendor:publish --tag="zendesk-config"
 | `token_cache_store` | `ZENDESK_TOKEN_CACHE_STORE` | `null` | `client_credentials`: the cache store for access tokens; `null` uses the default store. |
 | `token_provider` | none (config file only) | `null` | `token`: a container-resolvable class implementing `TokenProvider`, used instead of the fixed token. |
 | `scheme` | `ZENDESK_SCHEME` | `https` | `https` or `http`. |
-| `hostname` | `ZENDESK_HOSTNAME` | `zendesk.com` | The host after the subdomain. |
-| `port` | `ZENDESK_PORT` | `null` | `null` uses the scheme's port: 443 for `https`, 80 for `http`. |
-| `connect_timeout` | `ZENDESK_CONNECT_TIMEOUT` | `5` | Seconds to wait for a connection. |
-| `timeout` | `ZENDESK_TIMEOUT` | `30` | Seconds to wait for a whole response. |
+| `hostname` | `ZENDESK_HOSTNAME` | `zendesk.com` | The host after the subdomain: a plain hostname, without scheme, port or path. |
+| `port` | `ZENDESK_PORT` | `null` | `null` uses the scheme's port: 443 for `https`, 80 for `http`. Otherwise 1 to 65535. |
+| `connect_timeout` | `ZENDESK_CONNECT_TIMEOUT` | `5` | Seconds to wait for a connection; a number greater than 0. |
+| `timeout` | `ZENDESK_TIMEOUT` | `30` | Seconds to wait for a whole response, per attempt; a number greater than 0. |
 | `max_retry_wait` | `ZENDESK_MAX_RETRY_WAIT` | `10` | The longest `Retry-After`, in seconds, that a retried read or token request waits for. A longer one ends the retries at once. |
+| `max_retry_duration` | `ZENDESK_MAX_RETRY_DURATION` | `20` | Seconds after the start of the first attempt after which no retry of a read or token request starts; `0` turns retries off. See [Retries](#retries). |
 
-The configuration is read and validated on first use, so a missing or invalid value throws a `ConfigurationException` from the first Zendesk call, not when the app boots.
+The configuration is read and validated on first use, so a missing or invalid value throws a `ConfigurationException` from the first Zendesk call, not when the app boots. The message names the environment variable to fix, for example `Invalid Zendesk subdomain [acme.zendesk.com] (laravel-zendesk.subdomain, ZENDESK_SUBDOMAIN). Set only the subdomain: ZENDESK_SUBDOMAIN=acme.` A timeout that is not a number greater than 0 is rejected rather than read as 0, which Guzzle takes as no timeout at all.
+
+### Checking the configuration: `zendesk:check`
+
+To find a missing or wrong setting right after a deploy instead of on the first contact form, run:
+
+```bash
+php artisan zendesk:check
+```
+
+It validates the configuration, gets an access token (with `client_credentials` and `token`) and loads the authenticated user with `users()->me()`. It prints the settings in use (subdomain, origin, auth method, scope, token lifetime and cache store or token provider, timeouts and retry limits), then the user's ID, name, email address and role; with `api_token` it also prints the deprecation hint. It never prints the client secret, a token, an API token, the client ID or the username. It exits with 0 when everything works and with 1 otherwise, printing the exception class and its message:
+
+```
+   INFO  Zendesk configuration.
+
+  Subdomain ............................................. acme
+  Origin ............................ https://acme.zendesk.com
+  Auth method ............................. client_credentials
+  ...
+
+   ERROR  AlexanderPoellmann\LaravelZendesk\Exceptions\AuthenticationException: Zendesk operation [fetch access token] failed: POST https://acme.zendesk.com/oauth/tokens returned 401 Unauthorized (invalid_client): Client authentication failed.
+```
+
+The check sends real requests to Zendesk: with `client_credentials` the token request, whose token it caches like any other, and `GET /api/v2/users/me.json`.
 
 ## Authentication
 
@@ -88,11 +112,13 @@ ZENDESK_CLIENT_SECRET=...
 ZENDESK_SCOPE="tickets:read tickets:write users:read"
 ```
 
-**Token caching.** A token is fetched on the first authenticated request and cached, encrypted with your app's encrypter (so with `APP_KEY`), until 60 seconds before it expires. Zendesk accepts a requested lifetime of [300 to 172,800 seconds][zd-token-request]; the package asks for `ZENDESK_TOKEN_LIFETIME` (1800 by default) and uses the `expires_in` Zendesk returns. The token is stored in `ZENDESK_TOKEN_CACHE_STORE`, or the default cache store, under `laravel-zendesk:access-token:` followed by a SHA-256 hash of subdomain, client ID and scope, so changing any of them never reuses an old token. A cached token that cannot be decrypted, for example after rotating `APP_KEY`, is dropped and replaced. There is no lock: workers that find no token at the same time each fetch one, which Zendesk allows.
+**Token caching.** A token is fetched on the first authenticated request and cached together with its expiry, encrypted with your app's encrypter (so with `APP_KEY`), until 60 seconds before it expires. Zendesk accepts a requested lifetime of [300 to 172,800 seconds][zd-token-request]; the package asks for `ZENDESK_TOKEN_LIFETIME` (1800 by default) and uses the `expires_in` Zendesk returns. The token is stored in `ZENDESK_TOKEN_CACHE_STORE`, or the default cache store, under `laravel-zendesk:access-token:` followed by a SHA-256 hash of subdomain, client ID and scope, so changing any of them never reuses an old token. A cached token that cannot be decrypted, for example after rotating `APP_KEY`, is dropped and replaced. There is no lock: workers that find no token at the same time each fetch one, which Zendesk allows.
+
+Within one request, Octane request or queue job, the package also keeps the token and its expiry in memory after the first use, so further calls neither read nor decrypt the cache until the token is 60 seconds from expiring or is rejected. Every new request or job starts with an empty memory.
 
 This grant [returns no refresh token][zd-grant]: an expired token is simply replaced by a new one.
 
-**After a 401.** When Zendesk rejects a token with 401, the package drops the cached token, fetches a new one and, if it differs from the rejected one, sends the request once more. This happens once per call, for reads and writes alike, because Zendesk processed nothing. A second 401 throws an `AuthenticationException`.
+**After a 401.** When Zendesk rejects a token with 401, the package drops that token from memory and from the cache, but only if the cache still holds the rejected token: a fresh token another worker has stored meanwhile is kept and used, without a token request. It then gets a token (that fresh one or a new one) and, if it differs from the rejected one, sends the request once more. This happens once per call, for reads and writes alike, because Zendesk processed nothing. A second 401 throws an `AuthenticationException`.
 
 ### `token`: a fixed token or your own provider
 
@@ -116,13 +142,17 @@ class VaultTokenProvider implements TokenProvider
         return $this->vault->get('zendesk-token');
     }
 
-    /** Called after a 401: drop the stored token, so token() fetches a new one. */
-    public function forget(): void
+    /** Called after a 401 with the rejected token: drop it if it is still the stored one. */
+    public function forget(#[\SensitiveParameter] string $rejected): void
     {
-        $this->vault->refresh('zendesk-token');
+        if (hash_equals($this->vault->get('zendesk-token'), $rejected)) {
+            $this->vault->refresh('zendesk-token');
+        }
     }
 }
 ```
+
+`forget()` receives the token Zendesk rejected. If several workers share the stored token, compare before you drop it: another worker may already have replaced it with a fresh one, which must be kept.
 
 After a 401 the request is sent once more only if `token()` then returns a different token. A fixed `ZENDESK_TOKEN` never changes, so a 401 throws at once.
 
@@ -156,7 +186,7 @@ Zendesk::tickets()->find(42);
 | `uploads()` | `create(AttachmentData)`, `createAnonymous(AttachmentData)` |
 | `http()`, `anonymousHttp()` | a raw `PendingRequest` for any other endpoint |
 
-IDs below 1 and other invalid input throw an `InvalidArgumentException` before anything is sent. Response objects (`TicketResponse`, `UserResponse`, …) are [spatie/laravel-data](https://github.com/spatie/laravel-data) objects; a field Zendesk did not send is `null`, or `[]` for array fields such as `tags`, and `raw()` returns the whole payload, including fields the class has no property for.
+IDs below 1 and other invalid input throw an `InvalidArgumentException` before anything is sent. Response objects (`TicketResponse`, `UserResponse`, …) are [spatie/laravel-data](https://github.com/spatie/laravel-data) objects; a field Zendesk did not send is `null`, or `[]` for array fields such as `tags`, and `raw()` returns the whole payload, including fields the class has no property for. `raw()` is filled whenever an object is built from a single array: by the package's operations, `from()`, `collect()`, `factory()->from()` and as a nested data object. It stays empty for an object built with `new`, from several payloads (`from($a, $b)`), from something other than an array, or with laravel-data's magical creation switched off (`factory()->withoutMagicalCreation()`).
 
 ### Tickets
 
@@ -404,13 +434,24 @@ public function handle(): void
 
 **`context()`.** Every package exception has `context()`, which Laravel adds to the log entry when the exception is reported: operation, method, URL and, where known, status, error code, request ID and `Retry-After`. Use it in your own log calls as well: `Log::warning('Zendesk update failed', $e->context())`.
 
-**Messages.** A message names the operation, the HTTP method and the full URL, and for API errors the response body, cut to 2 KB (`responseBody()` keeps it whole). Credentials (tokens, the client secret, Basic auth) are never part of a message or of `context()`, and token endpoint errors never include a body. The body Zendesk returns can, however, contain personal data such as names and email addresses, so treat messages and logs accordingly. The `client_credentials` token request (the client secret in its body, the access token in its response) goes through Laravel's HTTP client and its events like any other request, so request watchers such as Telescope record it unless you filter it.
+**Messages.** A message names the operation, the HTTP method and the full URL. For an `ApiException` or `UnexpectedResponseException` it adds the response body, cut to 2048 bytes (`responseBody()` keeps the full response body). For a `ConnectionException`, where no response arrived, it adds the JSON **request** body instead, also cut to 2048 bytes; for a new ticket or anonymous request that is the ticket text and the requester's name and email address (a binary body, such as an upload, is left out). Credentials (tokens, the client secret, Basic auth) are never part of a message or of `context()`, and token endpoint errors never include a body.
+
+Request and response bodies can therefore contain personal data, and so can the messages, your logs and anything your error tracker receives when the exception is reported. If your app must not send personal data to its error tracker, filter these messages before they leave the app, for example in the tracker's before-send hook. The `client_credentials` token request (the client secret in its body, the access token in its response) goes through Laravel's HTTP client and its events like any other request, so request watchers such as Telescope record it unless you filter it.
 
 ## Retries
 
-- **Reads** (`GET` and `HEAD`) are retried after a connection failure or a 408, 429 or 5xx response, with at most 3 attempts in all. A `Retry-After` up to `max_retry_wait` seconds (10 by default) is honoured; a longer one ends the retries at once. Without it, the waits are about 0.2 and 0.6 seconds. The `client_credentials` token request is retried the same way.
+- **Reads** (`GET` and `HEAD`) are retried after a connection failure or a 408, 429 or 5xx response, with at most 3 attempts in all, and only while the time since the first attempt started plus the next wait stays within `max_retry_duration` seconds (20 by default). A `Retry-After` up to `max_retry_wait` seconds (10 by default) is honoured; a longer one ends the retries at once. Without it, the waits are about 0.2 and 0.6 seconds. The `client_credentials` token request is retried the same way, under its own limit.
 - **Writes** (create, update, comment, delete, upload, anonymous request) are sent once. After a lost response Zendesk may already have processed them.
 - **After a 401**, the token is replaced and the request is sent once more if the token changed (see [After a 401](#client_credentials-default)). This is not a retry: it also happens for writes and inside `withoutRetries()`.
+
+**How long a read can take.** Three settings work together: `timeout` limits each attempt, `max_retry_wait` limits a single wait that `Retry-After` asks for, and `max_retry_duration` limits the whole retry phase. Before each retry the package adds the time since the first attempt started to the planned wait; if the sum exceeds `max_retry_duration`, it throws the last error instead of waiting. A retry can therefore start at most `max_retry_duration` seconds after the first attempt, and the worst case is `max_retry_duration + timeout`:
+
+| | Without `max_retry_duration` | With the defaults (20 s) |
+|---|---|---|
+| A read, token cached | 3 × 30 s + 2 × 10 s = 110 s | 20 s + 30 s = 50 s |
+| A read that first fetches a `client_credentials` token | 110 s + 110 s = 220 s | 50 s for the token request, which leaves the read no time to retry, + 30 s = 80 s |
+
+Fast failures still get all 3 attempts, with waits of about 0.2 and 0.6 seconds. A slow failure, such as a 15-second 503, is retried once at most. `ZENDESK_MAX_RETRY_DURATION=0` turns retries off for reads and the token request. The time the token request takes inside a read counts towards that read's limit. The resend after a 401 is not a retry and is not limited, so a read that gets a 401 can take one more token request and attempt.
 
 `withoutRetries()` switches read retries off for everything inside the callback, for example when a read must fail fast:
 
@@ -478,7 +519,7 @@ it('creates a Zendesk ticket', function () {
 
 With `client_credentials` the faked token is cached in your cache store, so tests need a store that works without setup: Laravel's default `phpunit.xml` sets `CACHE_STORE=array`. To skip the token request entirely, run your tests with a fixed token instead: set `ZENDESK_AUTH_METHOD=token` and `ZENDESK_TOKEN=test-token` in `phpunit.xml`, and fake only `*/api/v2/*`.
 
-`Sleep::fake()` matters only where a read may be retried: a faked 429, 5xx or connection failure would otherwise wait for real.
+`Sleep::fake()` matters only where a read may be retried: a faked 429, 5xx or connection failure would otherwise wait for real. The retry limit `max_retry_duration` is measured with Carbon's clock, so `$this->travel()` inside a fake, or `Sleep::fake(syncWithCarbon: true)`, lets a test simulate slow attempts.
 
 ## Customising
 
