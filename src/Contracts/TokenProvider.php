@@ -13,7 +13,10 @@ interface TokenProvider
     public function token(): string;
 
     /**
-     * Drop any stored token so the next token() call fetches a new one.
+     * Zendesk rejected this token with 401: drop it, so the next token() call returns another one.
+     *
+     * Drop the stored token only if it is still $rejected. Another worker may already have
+     * replaced it with a fresh token, which must be kept.
      */
-    public function forget(): void;
+    public function forget(#[\SensitiveParameter] string $rejected): void;
 }

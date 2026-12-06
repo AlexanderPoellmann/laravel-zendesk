@@ -233,7 +233,7 @@ it('sends a fixed token as a Bearer token', function (): void {
 
 it('keeps a fixed token when it is forgotten', function (): void {
     $provider = new StaticTokenProvider('fixed-token');
-    $provider->forget();
+    $provider->forget('fixed-token');
 
     expect($provider->token())->toBe('fixed-token')
         ->and(print_r($provider, true))->not->toContain('fixed-token');
@@ -333,6 +333,7 @@ it('redacts the API token and leaves out the config when dumped', function (): v
         'authMethod' => AuthMethod::ApiToken,
         'tokenProvider' => null,
         'maxRetryWait' => null,
+        'maxRetryDuration' => null,
         'basicCredentials' => ['username' => 'agent@example.com', 'token' => '[redacted]'],
     ]);
 

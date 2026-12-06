@@ -14,6 +14,16 @@ it('ships client_credentials as the default auth method and no port', function (
         ->and($config['scheme'])->toBe('https');
 });
 
+it('ships the timeouts uncast and a 20-second max_retry_duration', function (): void {
+    $config = require __DIR__.'/../../config/laravel-zendesk.php';
+
+    expect($config['timeout'])->toBe(30)
+        ->and($config['connect_timeout'])->toBe(5)
+        ->and($config['max_retry_duration'])->toBe(20)
+        ->and(file_get_contents(__DIR__.'/../../config/laravel-zendesk.php'))->not->toContain('(float)')
+        ->and(file_get_contents(__DIR__.'/../../config/laravel-zendesk.php'))->not->toContain('(int)');
+});
+
 it('uses the default port of the scheme when no port is set', function (string $scheme, string $origin): void {
     config()->set('laravel-zendesk.scheme', $scheme);
     config()->set('laravel-zendesk.port', null);

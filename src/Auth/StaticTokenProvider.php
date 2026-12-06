@@ -24,7 +24,7 @@ class StaticTokenProvider implements TokenProvider
     }
 
     /** A fixed token cannot be refreshed, so there is nothing to forget. */
-    public function forget(): void {}
+    public function forget(#[SensitiveParameter] string $rejected): void {}
 
     /** @return array<string, string> */
     public function __debugInfo(): array

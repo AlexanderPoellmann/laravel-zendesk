@@ -22,11 +22,13 @@ use WeakMap;
  * a rejected OAuth token once, and turns every failure into one of the package's exceptions.
  *
  * Retries: GET and HEAD only, at most RetryPolicy::MAX_ATTEMPTS attempts, after a connection
- * failure, 408, 429 or 5xx. Writes are sent once: after a lost response Zendesk may already
- * have processed them.
+ * failure, 408, 429 or 5xx, and none that would start more than max_retry_duration seconds
+ * after the first attempt started (the token request inside it included). Writes are sent
+ * once: after a lost response Zendesk may already have processed them.
  *
- * 401 refresh: for every method, because Zendesk processed nothing. The token provider forgets
- * its token, and the request is resent once if the new token differs from the rejected one.
+ * 401 refresh: for every method, because Zendesk processed nothing. The token provider is told
+ * which token was rejected and forgets it, and the request is resent once if token() then
+ * returns a different one.
  *
  * Redirects are never followed (ZendeskConnection): a 3xx response is an ApiException.
  */
@@ -72,6 +74,7 @@ class RequestRunner
         $policy = $retryable ? $this->retryPolicy() : null;
         $refreshed = false;
         $attempt = 1;
+        $startedAt = RetryPolicy::now();
 
         while (true) {
             $request = $authenticated ? $this->connection->authenticated() : $this->connection->anonymous();
@@ -80,7 +83,7 @@ class RequestRunner
             try {
                 $response = self::dispatch($request, $method, $url, $options);
             } catch (HttpConnectionException $exception) {
-                if ($policy?->waitBeforeRetry($attempt, null) === true) {
+                if ($policy?->waitBeforeRetry($attempt, null, $startedAt) === true) {
                     $attempt++;
 
                     continue;
@@ -106,7 +109,7 @@ class RequestRunner
                 continue;
             }
 
-            if ($policy !== null && RetryPolicy::isRetryableStatus($response->status()) && $policy->waitBeforeRetry($attempt, $response)) {
+            if ($policy !== null && RetryPolicy::isRetryableStatus($response->status()) && $policy->waitBeforeRetry($attempt, $response, $startedAt)) {
                 $attempt++;
 
                 continue;
@@ -221,13 +224,17 @@ class RequestRunner
      */
     private function refreshToken(#[\SensitiveParameter] ?string $rejected): bool
     {
-        $provider = $rejected === null ? null : $this->connection->tokenProvider();
+        if ($rejected === null) {
+            return false;
+        }
+
+        $provider = $this->connection->tokenProvider();
 
         if ($provider === null) {
             return false;
         }
 
-        $provider->forget();
+        $provider->forget($rejected);
 
         return $provider->token() !== $rejected;
     }
@@ -320,7 +327,7 @@ class RequestRunner
 
     private function retryPolicy(): RetryPolicy
     {
-        return $this->retries ??= new RetryPolicy($this->connection->maxRetryWait());
+        return $this->retries ??= new RetryPolicy($this->connection->maxRetryWait(), $this->connection->maxRetryDuration());
     }
 
     /**

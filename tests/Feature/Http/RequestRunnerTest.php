@@ -7,12 +7,18 @@ use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\RateLimitedException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ServerException;
 use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
+use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use AlexanderPoellmann\LaravelZendesk\Tests\Fixtures\RecordingTokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Tests\Fixtures\RotatingTokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
+use Illuminate\Cache\Events\KeyForgotten;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\ResponseSequence;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 
 beforeEach(function (): void {
     config()->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
@@ -210,6 +216,7 @@ it('stops retrying when Retry-After exceeds max_retry_wait', function (): void {
 
 it('uses the configured max_retry_wait', function (): void {
     config()->set('laravel-zendesk.max_retry_wait', '60');
+    config()->set('laravel-zendesk.max_retry_duration', '60');
     Http::fake(['*' => Http::sequence()->push([], 503, ['Retry-After' => '45'])->push(['ticket' => ['id' => 42]])]);
 
     zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json');
@@ -224,6 +231,93 @@ it('rejects an invalid max_retry_wait', function (mixed $value): void {
     expect(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'))
         ->toThrow(ConfigurationException::class, 'Invalid Zendesk maximum retry wait');
 })->with([-1, 'abc', '1.5']);
+
+it('makes 3 attempts for fast failures within the default max_retry_duration', function (): void {
+    $this->freezeTime();
+    Http::fake(['*' => Http::sequence()->push([], 503)->push([], 503)->push(['ticket' => ['id' => 42]])]);
+
+    zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json');
+
+    expect(zendeskApiRequests())->toHaveCount(3)
+        ->and($this->waits->getArrayCopy())->toHaveCount(2);
+});
+
+it('stops retrying when the next attempt would start after max_retry_duration', function (): void {
+    $this->freezeTime();
+    // Every attempt takes 15 seconds before Zendesk answers 503.
+    Http::fake(['*' => function () {
+        $this->travel(15)->seconds();
+
+        return Http::response(['error' => 'Unavailable'], 503);
+    }]);
+
+    $exception = $this->thrownBy(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'));
+
+    // 15 s + ~0.2 s wait <= 20 s: retried. 30 s + ~0.6 s > 20 s: stopped.
+    expect($exception)->toBeInstanceOf(ServerException::class)
+        ->and(zendeskApiRequests())->toHaveCount(2)
+        ->and($this->waits->getArrayCopy())->toHaveCount(1);
+});
+
+it('counts the Retry-After wait towards max_retry_duration', function (): void {
+    $this->freezeTime();
+    Sleep::syncWithCarbon();
+    Http::fake(['*' => function () {
+        $this->travel(1)->seconds();
+
+        return Http::response([], 429, ['Retry-After' => '10']);
+    }]);
+
+    $exception = $this->thrownBy(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'));
+
+    // 1 s + 10 s <= 20 s: retried. 12 s + 10 s > 20 s: stopped.
+    expect($exception)->toBeInstanceOf(RateLimitedException::class)
+        ->and(zendeskApiRequests())->toHaveCount(2)
+        ->and($this->waits->getArrayCopy())->toBe([10000]);
+});
+
+it('allows a retry that ends exactly at max_retry_duration', function (): void {
+    $this->freezeTime();
+    Sleep::syncWithCarbon();
+    Http::fake(['*' => Http::sequence()->push([], 503, ['Retry-After' => '10'])->push([], 503, ['Retry-After' => '10'])->push(['ticket' => ['id' => 42]])]);
+
+    zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json');
+
+    expect(zendeskApiRequests())->toHaveCount(3)
+        ->and($this->waits->getArrayCopy())->toBe([10000, 10000]);
+});
+
+it('uses the configured max_retry_duration', function (): void {
+    config()->set('laravel-zendesk.max_retry_duration', '40');
+    $this->freezeTime();
+    Http::fake(['*' => function () {
+        $this->travel(15)->seconds();
+
+        return Http::response([], 503);
+    }]);
+
+    expect(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'))->toThrow(ServerException::class);
+    expect(zendeskApiRequests())->toHaveCount(3);
+});
+
+it('does not retry with max_retry_duration 0', function (int|string $value): void {
+    config()->set('laravel-zendesk.max_retry_duration', $value);
+    $this->freezeTime();
+    Http::fake(['*' => Http::sequence()->push([], 503, ['Retry-After' => '0'])->push(['ticket' => ['id' => 42]])]);
+
+    expect(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'))->toThrow(ServerException::class);
+    expect(zendeskApiRequests())->toHaveCount(1)
+        ->and($this->waits->getArrayCopy())->toBe([]);
+})->with([0, '0']);
+
+it('rejects an invalid max_retry_duration', function (mixed $value): void {
+    config()->set('laravel-zendesk.max_retry_duration', $value);
+    Http::fake();
+
+    expect(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'))
+        ->toThrow(ConfigurationException::class, 'Invalid Zendesk maximum retry duration');
+    Http::assertNothingSent();
+})->with([-1, 'abc', '1.5', true]);
 
 it('sends a write once after any failure', function (string $method, int|string $failure, string $exception): void {
     Http::fake(['*' => pushZendeskFailure(Http::sequence(), $failure, ['Retry-After' => '1'])->push(['ticket' => ['id' => 42]])]);
@@ -259,6 +353,54 @@ it('resends a write once with a new token after a 401', function (): void {
         ->and($this->waits->getArrayCopy())->toBe([]);
 });
 
+it('deletes the rejected token from the cache after a 401', function (): void {
+    useClientCredentials();
+    Http::fake([
+        '*/oauth/tokens' => zendeskTokenSequence('access-1', 'access-2'),
+        '*/api/v2/*' => Http::sequence()->push([], 401)->push(['ticket' => ['id' => 42]]),
+    ]);
+    $deleted = [];
+    Event::listen(KeyForgotten::class, function (KeyForgotten $event) use (&$deleted): void {
+        $deleted[] = $event->key;
+    });
+
+    zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json');
+    $provider = app(ZendeskConnection::class)->tokenProvider();
+    [, $second] = zendeskApiRequests();
+
+    expect($deleted)->toBe([$provider->cacheKey()])
+        ->and($second->header('Authorization'))->toBe(['Bearer access-2'])
+        ->and(json_decode(Crypt::decryptString(Cache::get($provider->cacheKey())), true)['token'])->toBe('access-2');
+});
+
+it('keeps and resends with a fresh token another worker cached after a 401', function (): void {
+    useClientCredentials();
+    $provider = null;
+    Http::fake([
+        '*/oauth/tokens' => zendeskTokenSequence('access-1', 'access-unwanted'),
+        '*/api/v2/*' => function () use (&$provider) {
+            if (count(zendeskApiRequests()) === 0) {
+                // While this request is under way, another worker stores a fresh token.
+                $provider = app(ZendeskConnection::class)->tokenProvider();
+                $entry = json_encode(['token' => 'access-2', 'expires_at' => now()->getTimestamp() + 1740]);
+                Cache::put($provider->cacheKey(), Crypt::encryptString($entry), 1740);
+
+                return Http::response(['error' => 'Couldn\'t authenticate you'], 401);
+            }
+
+            return Http::response(['ticket' => ['id' => 42]]);
+        },
+    ]);
+
+    zendeskRunner()->send('update ticket', 'PUT', 'tickets/42.json', ['json' => []]);
+    [$first, $second] = zendeskApiRequests();
+
+    expect($first->header('Authorization'))->toBe(['Bearer access-1'])
+        ->and($second->header('Authorization'))->toBe(['Bearer access-2'])
+        ->and(zendeskTokenEndpointRequests())->toBe(1)
+        ->and(json_decode(Crypt::decryptString(Cache::get($provider->cacheKey())), true)['token'])->toBe('access-2');
+});
+
 it('throws an AuthenticationException after a second 401', function (): void {
     useClientCredentials();
     Http::fake([
@@ -284,6 +426,7 @@ it('refreshes the token of a configured token provider', function (): void {
     [$first, $second] = zendeskApiRequests();
 
     expect(app(RotatingTokenProvider::class)->forgotten)->toBe(1)
+        ->and(app(RotatingTokenProvider::class)->rejected)->toBe(['rotating-token-0'])
         ->and($first->header('Authorization'))->toBe(['Bearer rotating-token-0'])
         ->and($second->header('Authorization'))->toBe(['Bearer rotating-token-1']);
 });

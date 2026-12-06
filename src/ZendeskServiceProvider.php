@@ -2,6 +2,7 @@
 
 namespace AlexanderPoellmann\LaravelZendesk;
 
+use AlexanderPoellmann\LaravelZendesk\Commands\CheckCommand;
 use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use Spatie\LaravelPackageTools\Package;
@@ -13,7 +14,8 @@ class ZendeskServiceProvider extends PackageServiceProvider
     {
         $package
             ->name('laravel-zendesk')
-            ->hasConfigFile('laravel-zendesk');
+            ->hasConfigFile('laravel-zendesk')
+            ->hasCommand(CheckCommand::class);
     }
 
     public function packageRegistered(): void

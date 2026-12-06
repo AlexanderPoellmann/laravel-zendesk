@@ -36,6 +36,38 @@ class ConfigurationException extends ZendeskException
         return new static("Invalid Zendesk maximum retry wait [{$value}] (laravel-zendesk.max_retry_wait, ZENDESK_MAX_RETRY_WAIT). Use 0 or more whole seconds.");
     }
 
+    public static function invalidMaxRetryDuration(string $value): static
+    {
+        return new static("Invalid Zendesk maximum retry duration [{$value}] (laravel-zendesk.max_retry_duration, ZENDESK_MAX_RETRY_DURATION). Use 0 or more whole seconds; 0 turns retries off.");
+    }
+
+    /**
+     * @param  string|null  $suggestion  The subdomain the value probably meant, such as "acme" for "acme.zendesk.com".
+     */
+    public static function invalidSubdomain(string $value, ?string $suggestion = null): static
+    {
+        $hint = $suggestion === null
+            ? 'Use only letters, digits and hyphens, such as ZENDESK_SUBDOMAIN=acme for acme.zendesk.com.'
+            : "Set only the subdomain: ZENDESK_SUBDOMAIN={$suggestion}.";
+
+        return new static("Invalid Zendesk subdomain [{$value}] (laravel-zendesk.subdomain, ZENDESK_SUBDOMAIN). {$hint}");
+    }
+
+    public static function invalidHostname(string $value): static
+    {
+        return new static("Invalid Zendesk hostname [{$value}] (laravel-zendesk.hostname, ZENDESK_HOSTNAME). Use a plain hostname such as zendesk.com, without scheme, port or path; set a port in ZENDESK_PORT.");
+    }
+
+    public static function invalidTimeout(string $key, string $env, string $value): static
+    {
+        return new static("Invalid Zendesk timeout [{$value}] (laravel-zendesk.{$key}, {$env}). Use a number of seconds greater than 0.");
+    }
+
+    public static function invalidPort(string $value): static
+    {
+        return new static("Invalid Zendesk port [{$value}] (laravel-zendesk.port, ZENDESK_PORT). Use a whole number from 1 to 65535, or leave it empty for the scheme's port.");
+    }
+
     public static function invalidTokenProvider(string $class, ?Throwable $previous = null): static
     {
         return new static(

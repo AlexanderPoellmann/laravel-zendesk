@@ -9,10 +9,13 @@ use AlexanderPoellmann\LaravelZendesk\Exceptions\ServerException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
+use Illuminate\Cache\Events\CacheHit;
+use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
@@ -154,7 +157,8 @@ it('reuses the cached token in a new connection', function (): void {
     Http::assertNotSent(fn (Request $request): bool => $request->header('Authorization') === ['Bearer access-2']);
 });
 
-it('stores the token encrypted under a key without the secret', function (): void {
+it('stores the token and its expiry encrypted under a key without the secret', function (): void {
+    $this->freezeTime();
     fakeZendeskTokens(tokenResponse('access-1'));
     $provider = zendeskTokenProvider();
 
@@ -165,8 +169,9 @@ it('stores the token encrypted under a key without the secret', function (): voi
         ->and($provider->cacheKey())->not->toContain('client-secret-value')
         ->and($raw)->toBeString()
         ->and($raw)->not->toContain('access-1')
-        ->and(Crypt::decryptString($raw))->toBe('access-1')
-        ->and(print_r($provider, true))->not->toContain('client-secret-value');
+        ->and(json_decode(Crypt::decryptString($raw), true))->toBe(['token' => 'access-1', 'expires_at' => now()->getTimestamp() + 1740])
+        ->and(print_r($provider, true))->not->toContain('client-secret-value')
+        ->and(print_r($provider, true))->not->toContain('access-1');
 });
 
 it('uses the configured token cache store', function (): void {
@@ -269,7 +274,10 @@ it('deletes an unusable cache entry and fetches a new token', function (Closure 
     'not encrypted' => [fn (): string => 'plain-token'],
     'previous APP_KEY' => [fn (): string => (new Encrypter(random_bytes(32), 'AES-256-CBC'))->encryptString('stale-token')],
     'not a string' => [fn (): array => ['token' => 'plain-token']],
-    'empty token' => [fn (): string => Crypt::encryptString('')],
+    'empty token' => [fn (): string => Crypt::encryptString(json_encode(['token' => '', 'expires_at' => now()->addHour()->getTimestamp()]))],
+    'token without expiry' => [fn (): string => Crypt::encryptString(json_encode(['token' => 'stale-token']))],
+    'token alone' => [fn (): string => Crypt::encryptString('stale-token')],
+    'expired by the clock' => [fn (): string => Crypt::encryptString(json_encode(['token' => 'stale-token', 'expires_at' => now()->subSecond()->getTimestamp()]))],
 ]);
 
 it('replaces an undecryptable cache entry with the new token', function (): void {
@@ -278,19 +286,122 @@ it('replaces an undecryptable cache entry with the new token', function (): void
     Cache::store('array')->put($provider->cacheKey(), 'corrupt', 3600);
 
     expect($provider->token())->toBe('access-1')
-        ->and(Crypt::decryptString(Cache::store('array')->get($provider->cacheKey())))->toBe('access-1');
+        ->and(json_decode(Crypt::decryptString(Cache::store('array')->get($provider->cacheKey())), true)['token'])->toBe('access-1');
 });
 
-it('forgets the cached token', function (): void {
+/** Put a token into the cache as another worker would. */
+function cacheZendeskToken(ClientCredentialsTokenProvider $provider, string $token, int $ttl = 1740): void
+{
+    $entry = json_encode(['token' => $token, 'expires_at' => now()->getTimestamp() + $ttl]);
+    Cache::store('array')->put($provider->cacheKey(), Crypt::encryptString($entry), $ttl);
+}
+
+it('forgets the rejected token from memory and cache', function (): void {
     fakeZendeskTokens(tokenResponse('access-1'), tokenResponse('access-2'));
     $provider = zendeskTokenProvider();
     $provider->token();
 
-    $provider->forget();
+    $provider->forget('access-1');
 
     expect(Cache::store('array')->has($provider->cacheKey()))->toBeFalse()
         ->and($provider->token())->toBe('access-2')
         ->and(zendeskTokenRequests())->toBe(2);
+});
+
+it('keeps a fresh token another worker cached when forgetting a rejected one', function (): void {
+    fakeZendeskTokens(tokenResponse('access-1'), tokenResponse('access-3'));
+    $provider = zendeskTokenProvider();
+    $provider->token();
+    cacheZendeskToken($provider, 'access-2');
+
+    $provider->forget('access-1');
+
+    expect(Cache::store('array')->has($provider->cacheKey()))->toBeTrue()
+        ->and($provider->token())->toBe('access-2')
+        ->and(zendeskTokenRequests())->toBe(1);
+});
+
+it('keeps the remembered token when another one is rejected', function (): void {
+    fakeZendeskTokens(tokenResponse('access-1'), tokenResponse('access-2'));
+    $provider = zendeskTokenProvider();
+    $provider->token();
+
+    $provider->forget('some-other-token');
+    Cache::store('array')->flush();
+
+    expect($provider->token())->toBe('access-1')
+        ->and(zendeskTokenRequests())->toBe(1);
+});
+
+it('forgets an unreadable cache entry whatever token was rejected', function (): void {
+    fakeZendeskTokens(tokenResponse('access-1'));
+    $provider = zendeskTokenProvider();
+    Cache::store('array')->put($provider->cacheKey(), 'corrupt', 3600);
+
+    $provider->forget('access-0');
+
+    expect(Cache::store('array')->has($provider->cacheKey()))->toBeFalse();
+});
+
+it('remembers the token so that further requests in the scope skip the cache', function (): void {
+    fakeZendeskTokens(tokenResponse('access-1'), tokenResponse('access-2'));
+    $provider = zendeskTokenProvider();
+    $provider->token();
+    $reads = 0;
+    Event::listen(CacheHit::class, function () use (&$reads): void {
+        $reads++;
+    });
+    Event::listen(CacheMissed::class, function () use (&$reads): void {
+        $reads++;
+    });
+
+    expect($provider->token())->toBe('access-1')
+        ->and($provider->token())->toBe('access-1')
+        ->and($reads)->toBe(0);
+});
+
+it('reads the cache once for two requests in one scope', function (): void {
+    fakeZendeskTokens(tokenResponse('access-1'), tokenResponse('access-2'));
+    zendeskTokenProvider()->token();
+    app()->forgetScopedInstances();
+    $reads = 0;
+    Event::listen(CacheHit::class, function (CacheHit $event) use (&$reads): void {
+        $reads++;
+    });
+
+    app(ZendeskConnection::class)->authenticated()->get('users/me.json');
+    app(ZendeskConnection::class)->authenticated()->get('users/me.json');
+
+    expect($reads)->toBe(1)
+        ->and(zendeskTokenRequests())->toBe(1);
+});
+
+it('starts a new scope with an empty memory', function (): void {
+    fakeZendeskTokens(tokenResponse('access-1'), tokenResponse('access-2'));
+    zendeskTokenProvider()->token();
+    Cache::store('array')->flush();
+    app()->forgetScopedInstances();
+
+    expect(zendeskTokenProvider()->token())->toBe('access-2')
+        ->and(zendeskTokenRequests())->toBe(2);
+});
+
+it('stops using the remembered token 60 seconds before it expires', function (): void {
+    $this->freezeTime();
+    fakeZendeskTokens(tokenResponse('access-1', 600));
+    $provider = zendeskTokenProvider();
+    $provider->token();
+    // Another worker caches a different token: only a read of the cache would return it.
+    cacheZendeskToken($provider, 'access-cached', 3600);
+
+    $this->travel(539)->seconds(); // 61 seconds before expiry: still remembered
+
+    expect($provider->token())->toBe('access-1');
+
+    $this->travel(2)->seconds(); // 59 seconds before expiry: read again
+
+    expect($provider->token())->toBe('access-cached')
+        ->and(zendeskTokenRequests())->toBe(1);
 });
 
 /** Assert that nothing in the exception shows the secret, a token or the request body. */
@@ -429,6 +540,29 @@ it('stops retrying the token request when Retry-After exceeds max_retry_wait', f
             'retry_after' => 6,
         ])
         ->and(zendeskTokenRequests())->toBe(1)
+        ->and($this->waits->getArrayCopy())->toBe([]);
+});
+
+it('stops retrying the token request when the next attempt would start after max_retry_duration', function (): void {
+    $this->freezeTime();
+    Http::fake(['*/oauth/tokens' => function () {
+        $this->travel(15)->seconds();
+
+        return Http::response([], 503);
+    }]);
+
+    $exception = $this->thrownBy(fn () => zendeskTokenProvider()->token());
+
+    expect($exception)->toBeInstanceOf(ServerException::class)
+        ->and(zendeskTokenRequests())->toBe(2);
+});
+
+it('does not retry the token request with max_retry_duration 0', function (): void {
+    config()->set('laravel-zendesk.max_retry_duration', 0);
+    Http::fake(['*/oauth/tokens' => Http::sequence()->push([], 503)->push(tokenResponse('access-1')[0])]);
+
+    expect(fn () => zendeskTokenProvider()->token())->toThrow(ServerException::class);
+    expect(zendeskTokenRequests())->toBe(1)
         ->and($this->waits->getArrayCopy())->toBe([]);
 });
 

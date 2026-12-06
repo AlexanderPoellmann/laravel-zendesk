@@ -44,6 +44,15 @@ class ZendeskConnection
 
     private const int DEFAULT_MAX_RETRY_WAIT = 10;
 
+    private const int DEFAULT_MAX_RETRY_DURATION = 20;
+
+    private const float DEFAULT_TIMEOUT = 30.0;
+
+    private const float DEFAULT_CONNECT_TIMEOUT = 5.0;
+
+    /** One DNS label: letters, digits and inner hyphens, at most 63 characters. */
+    private const string LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+
     /** scheme://subdomain.hostname[:port], without a trailing slash. */
     private ?string $origin = null;
 
@@ -58,6 +67,8 @@ class ZendeskConnection
     private ?TokenProvider $tokenProvider = null;
 
     private ?int $maxRetryWait = null;
+
+    private ?int $maxRetryDuration = null;
 
     /** @var array{username: string, token: string}|null */
     private ?array $basicCredentials = null;
@@ -125,6 +136,93 @@ class ZendeskConnection
         return $this->maxRetryWait = $wait;
     }
 
+    /**
+     * Seconds after the start of the first attempt after which no retry starts
+     * (laravel-zendesk.max_retry_duration); 0 turns retries off.
+     */
+    public function maxRetryDuration(): int
+    {
+        if ($this->maxRetryDuration !== null) {
+            return $this->maxRetryDuration;
+        }
+
+        $value = $this->config->get(self::CONFIG.'.max_retry_duration');
+
+        if ($value === null || $value === '') {
+            return $this->maxRetryDuration = self::DEFAULT_MAX_RETRY_DURATION;
+        }
+
+        $duration = is_int($value) || is_string($value) ? filter_var($value, FILTER_VALIDATE_INT) : false;
+
+        if (! is_int($duration) || $duration < 0) {
+            throw ConfigurationException::invalidMaxRetryDuration(is_scalar($value) ? (string) $value : get_debug_type($value));
+        }
+
+        return $this->maxRetryDuration = $duration;
+    }
+
+    /**
+     * Read and validate every setting the configured auth method uses, without sending a request:
+     * subdomain, scheme, hostname, port, timeouts, retry limits and the credentials. With
+     * client_credentials this builds the token provider (token lifetime, cache store, encrypter);
+     * with token it resolves the token provider.
+     *
+     * @internal For zendesk:check.
+     *
+     * @throws ConfigurationException
+     */
+    public function validate(): void
+    {
+        $this->origin();
+        $this->maxRetryWait();
+        $this->maxRetryDuration();
+
+        if ($this->authMethod() === AuthMethod::ApiToken) {
+            $this->basicCredentials();
+        } else {
+            $this->bearerTokenProvider();
+        }
+    }
+
+    /**
+     * The validated configuration without any credential: never a secret, token, API token,
+     * client ID or username.
+     *
+     * @internal For zendesk:check.
+     *
+     * @return array<string, string|int|float>
+     *
+     * @throws ConfigurationException
+     */
+    public function summary(): array
+    {
+        $this->validate();
+        $method = $this->authMethod();
+
+        $summary = [
+            'subdomain' => (string) $this->subdomain,
+            'origin' => $this->origin(),
+            'auth' => $method->value,
+        ];
+
+        if ($method === AuthMethod::ClientCredentials) {
+            $summary['scope'] = $this->string('scope') ?? self::DEFAULT_SCOPE;
+            $summary['token_lifetime'] = $this->tokenLifetime();
+            $summary['token_cache_store'] = $this->string('token_cache_store') ?? '(default store)';
+        }
+
+        if ($method === AuthMethod::Token) {
+            $summary['token_provider'] = $this->string('token_provider') ?? '(fixed token)';
+        }
+
+        return $summary + [
+            'connect_timeout' => $this->connectTimeout,
+            'timeout' => $this->timeout,
+            'max_retry_wait' => $this->maxRetryWait(),
+            'max_retry_duration' => $this->maxRetryDuration(),
+        ];
+    }
+
     public function authMethod(): AuthMethod
     {
         if ($this->authMethod === null) {
@@ -163,6 +261,7 @@ class ZendeskConnection
             'authMethod' => $this->authMethod,
             'tokenProvider' => $this->tokenProvider,
             'maxRetryWait' => $this->maxRetryWait,
+            'maxRetryDuration' => $this->maxRetryDuration,
             'basicCredentials' => $this->basicCredentials === null ? null : [
                 'username' => $this->basicCredentials['username'],
                 'token' => '[redacted]',
@@ -207,9 +306,9 @@ class ZendeskConnection
             return $this->origin;
         }
 
-        $subdomain = $this->string('subdomain') ?? throw ConfigurationException::missingSetting('subdomain', 'ZENDESK_SUBDOMAIN');
+        $subdomain = $this->subdomain();
         $scheme = strtolower($this->string('scheme') ?? 'https');
-        $hostname = $this->string('hostname') ?? 'zendesk.com';
+        $hostname = $this->hostname();
 
         $defaultPort = match ($scheme) {
             'https' => 443,
@@ -217,14 +316,91 @@ class ZendeskConnection
             default => throw ConfigurationException::invalidScheme($scheme),
         };
 
-        $port = (int) $this->config->get(self::CONFIG.'.port');
-        $port = $port > 0 && $port !== $defaultPort ? ":{$port}" : '';
+        $port = $this->port();
+        $port = $port !== null && $port !== $defaultPort ? ":{$port}" : '';
 
+        $this->timeout = $this->seconds('timeout', 'ZENDESK_TIMEOUT', self::DEFAULT_TIMEOUT);
+        $this->connectTimeout = $this->seconds('connect_timeout', 'ZENDESK_CONNECT_TIMEOUT', self::DEFAULT_CONNECT_TIMEOUT);
         $this->subdomain = $subdomain;
-        $this->timeout = (float) ($this->config->get(self::CONFIG.'.timeout') ?? 30);
-        $this->connectTimeout = (float) ($this->config->get(self::CONFIG.'.connect_timeout') ?? 5);
 
         return $this->origin = "{$scheme}://{$subdomain}.{$hostname}{$port}";
+    }
+
+    /** Trimmed and lowercased; one DNS label. */
+    private function subdomain(): string
+    {
+        $value = $this->string('subdomain') ?? throw ConfigurationException::missingSetting('subdomain', 'ZENDESK_SUBDOMAIN');
+        $subdomain = strtolower($value);
+
+        if (preg_match('/^'.self::LABEL.'$/D', $subdomain) === 1) {
+            return $subdomain;
+        }
+
+        // "https://acme.zendesk.com/" or "acme.zendesk.com": suggest the part before the first dot.
+        $candidate = explode('.', (string) preg_replace('#^[a-z][a-z0-9+.-]*://#', '', $subdomain), 2)[0];
+        $suggestion = $candidate !== $subdomain && preg_match('/^'.self::LABEL.'$/D', $candidate) === 1 ? $candidate : null;
+
+        throw ConfigurationException::invalidSubdomain($value, $suggestion);
+    }
+
+    /** A plain DNS hostname: labels separated by dots, no scheme, port, path or whitespace. */
+    private function hostname(): string
+    {
+        $hostname = $this->string('hostname') ?? 'zendesk.com';
+
+        if (strlen($hostname) > 253 || preg_match('/^'.self::LABEL.'(?:\.'.self::LABEL.')*$/Di', $hostname) !== 1) {
+            throw ConfigurationException::invalidHostname($hostname);
+        }
+
+        return $hostname;
+    }
+
+    /** Null, or a whole number from 1 to 65535. */
+    private function port(): ?int
+    {
+        $value = $this->config->get(self::CONFIG.'.port');
+
+        if (is_string($value)) {
+            $value = trim($value);
+        }
+
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        $port = is_int($value) || is_string($value)
+            ? filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]])
+            : false;
+
+        if (! is_int($port)) {
+            throw ConfigurationException::invalidPort(is_scalar($value) ? (string) $value : get_debug_type($value));
+        }
+
+        return $port;
+    }
+
+    /**
+     * A timeout in seconds, greater than 0. Never cast silently: Guzzle reads 0 as "no timeout".
+     */
+    private function seconds(string $key, string $env, float $default): float
+    {
+        $value = $this->config->get(self::CONFIG.'.'.$key);
+
+        if (is_string($value)) {
+            $value = trim($value);
+        }
+
+        if ($value === null || $value === '') {
+            return $default;
+        }
+
+        $seconds = is_int($value) || is_float($value) || (is_string($value) && is_numeric($value)) ? (float) $value : null;
+
+        if ($seconds === null || ! is_finite($seconds) || $seconds <= 0) {
+            throw ConfigurationException::invalidTimeout($key, $env, is_string($value) || is_int($value) || is_float($value) ? (string) $value : get_debug_type($value));
+        }
+
+        return $seconds;
     }
 
     /** @return array{username: string, token: string} */
@@ -255,6 +431,7 @@ class ZendeskConnection
             scope: $scope,
             lifetime: $lifetime,
             maxRetryWait: $this->maxRetryWait(),
+            maxRetryDuration: $this->maxRetryDuration(),
         );
     }
 

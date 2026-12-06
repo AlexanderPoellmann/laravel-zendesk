@@ -52,12 +52,19 @@ return [
     |--------------------------------------------------------------------------
     */
     'scheme' => env('ZENDESK_SCHEME', 'https'),
+    // A plain hostname: no scheme, port or path.
     'hostname' => env('ZENDESK_HOSTNAME', 'zendesk.com'),
     // Null uses the scheme's default port: 443 for https, 80 for http.
     'port' => env('ZENDESK_PORT'),
-    'connect_timeout' => (float) env('ZENDESK_CONNECT_TIMEOUT', 5),
-    'timeout' => (float) env('ZENDESK_TIMEOUT', 30),
+    // Seconds, greater than 0. Not cast here, so an invalid value is reported
+    // instead of becoming 0, which Guzzle reads as "no timeout".
+    'connect_timeout' => env('ZENDESK_CONNECT_TIMEOUT', 5),
+    'timeout' => env('ZENDESK_TIMEOUT', 30),
     // The longest Retry-After, in seconds, that a retried read or token
     // request waits for. A longer one ends the retries at once.
     'max_retry_wait' => env('ZENDESK_MAX_RETRY_WAIT', 10),
+    // Seconds from the start of the first attempt after which no retry of a
+    // read or token request starts: the elapsed time plus the next wait must
+    // stay within it. 0 turns retries off.
+    'max_retry_duration' => env('ZENDESK_MAX_RETRY_DURATION', 20),
 ];

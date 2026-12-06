@@ -15,6 +15,7 @@ use Illuminate\Http\Client\ConnectionException as HttpConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException as HttpRequestException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Carbon;
 use SensitiveParameter;
 
 /**
@@ -22,6 +23,11 @@ use SensitiveParameter;
  *
  * Zendesk issues no refresh token for this grant, so an expired token is simply replaced
  * by a new one. Concurrent workers may each fetch a token; there is no lock.
+ *
+ * The cache entry is the token and its expiry, encrypted together as JSON. After the first read
+ * or fetch, this instance keeps both in memory and uses them without the cache until the token
+ * expires or forget() drops it. ZendeskConnection is scoped, so every request, Octane request
+ * and queue job starts with a new instance and an empty memory.
  *
  * The token request is retried like a read (RetryPolicy). Its exceptions never carry a
  * request or response body and chain no HTTP client exception: the request holds the
@@ -44,9 +50,13 @@ class ClientCredentialsTokenProvider implements TokenProvider
 
     private readonly RetryPolicy $retries;
 
+    /** @var array{token: string, expires_at: int}|null The token in use and when to stop using it, as a Unix timestamp. */
+    private ?array $remembered = null;
+
     /**
      * @param  Closure(): PendingRequest  $request  A new JSON request without credentials or base URL.
      * @param  int  $maxRetryWait  The longest Retry-After, in seconds, a retry waits for.
+     * @param  int  $maxRetryDuration  Seconds after the first attempt after which no retry starts; 0 disables retries.
      */
     public function __construct(
         private readonly Closure $request,
@@ -59,35 +69,67 @@ class ClientCredentialsTokenProvider implements TokenProvider
         private readonly string $scope,
         private readonly int $lifetime,
         int $maxRetryWait = 10,
+        int $maxRetryDuration = 20,
     ) {
         if ($lifetime < self::MIN_LIFETIME || $lifetime > self::MAX_LIFETIME) {
             throw ConfigurationException::invalidTokenLifetime((string) $lifetime, self::MIN_LIFETIME, self::MAX_LIFETIME);
         }
 
-        $this->retries = new RetryPolicy($maxRetryWait);
+        $this->retries = new RetryPolicy($maxRetryWait, $maxRetryDuration);
     }
 
+    /**
+     * The token in memory, else the cached one, else a new one from Zendesk.
+     */
     public function token(): string
     {
-        $cached = $this->cachedToken();
+        if ($this->remembered !== null && self::now() < $this->remembered['expires_at']) {
+            return $this->remembered['token'];
+        }
 
-        if ($cached !== null) {
-            return $cached;
+        $this->remembered = $this->cachedToken();
+
+        if ($this->remembered !== null) {
+            return $this->remembered['token'];
         }
 
         [$token, $expiresIn] = $this->fetchToken();
         $ttl = ($expiresIn ?? $this->lifetime) - self::EXPIRY_MARGIN;
 
         if ($ttl > 0) {
-            $this->cache->put($this->cacheKey(), $this->encrypter->encryptString($token), $ttl);
+            $entry = ['token' => $token, 'expires_at' => self::now() + $ttl];
+            $this->cache->put($this->cacheKey(), $this->encrypter->encryptString((string) json_encode($entry)), $ttl);
+            $this->remembered = $entry;
         }
 
         return $token;
     }
 
-    public function forget(): void
+    /**
+     * Drop the token from memory and from the cache, but only where it is still $rejected: a
+     * fresh token another worker has cached meanwhile is kept. An entry that cannot be read is
+     * dropped as well.
+     *
+     * Reading and deleting the entry are two cache operations, not one atomic step.
+     */
+    public function forget(#[SensitiveParameter] string $rejected): void
     {
-        $this->cache->forget($this->cacheKey());
+        if ($this->remembered !== null && hash_equals($this->remembered['token'], $rejected)) {
+            $this->remembered = null;
+        }
+
+        $key = $this->cacheKey();
+        $payload = $this->cache->get($key);
+
+        if ($payload === null) {
+            return;
+        }
+
+        $entry = $this->decode($payload);
+
+        if ($entry === null || hash_equals($entry['token'], $rejected)) {
+            $this->cache->forget($key);
+        }
     }
 
     /**
@@ -109,10 +151,12 @@ class ClientCredentialsTokenProvider implements TokenProvider
             'clientSecret' => '[redacted]',
             'scope' => $this->scope,
             'lifetime' => $this->lifetime,
+            'remembered' => $this->remembered === null ? null : ['token' => '[redacted]', 'expires_at' => $this->remembered['expires_at']],
         ];
     }
 
-    private function cachedToken(): ?string
+    /** @return array{token: string, expires_at: int}|null */
+    private function cachedToken(): ?array
     {
         $key = $this->cacheKey();
         $payload = $this->cache->get($key);
@@ -121,21 +165,50 @@ class ClientCredentialsTokenProvider implements TokenProvider
             return null;
         }
 
-        if (is_string($payload)) {
-            try {
-                $token = $this->encrypter->decryptString($payload);
+        $entry = $this->decode($payload);
 
-                if ($token !== '') {
-                    return $token;
-                }
-            } catch (DecryptException) {
-                // Corrupt, or encrypted with a previous APP_KEY: drop it and fetch a new token.
-            }
+        if ($entry !== null && self::now() < $entry['expires_at']) {
+            return $entry;
         }
 
+        // Unreadable, or expired by the clock although the store still holds it: drop it.
         $this->cache->forget($key);
 
         return null;
+    }
+
+    /**
+     * A cache entry as token and expiry; null when it is corrupt, encrypted with a previous
+     * APP_KEY, or not in this format.
+     *
+     * @return array{token: string, expires_at: int}|null
+     */
+    private function decode(mixed $payload): ?array
+    {
+        if (! is_string($payload)) {
+            return null;
+        }
+
+        try {
+            $json = $this->encrypter->decryptString($payload);
+        } catch (DecryptException) {
+            return null;
+        }
+
+        $entry = json_decode($json, true);
+        $token = is_array($entry) ? ($entry['token'] ?? null) : null;
+        $expiresAt = is_array($entry) ? ($entry['expires_at'] ?? null) : null;
+
+        if (! is_string($token) || $token === '' || ! is_int($expiresAt)) {
+            return null;
+        }
+
+        return ['token' => $token, 'expires_at' => $expiresAt];
+    }
+
+    private static function now(): int
+    {
+        return Carbon::now()->getTimestamp();
     }
 
     /** @return array{0: string, 1: int|null} The token and the expires_in Zendesk returned, if any. */
@@ -163,6 +236,8 @@ class ClientCredentialsTokenProvider implements TokenProvider
      */
     private function sendTokenRequest(): Response
     {
+        $startedAt = RetryPolicy::now();
+
         for ($attempt = 1; ; $attempt++) {
             try {
                 $response = ($this->request)()->send(self::METHOD, $this->tokenUrl, ['json' => [
@@ -173,7 +248,7 @@ class ClientCredentialsTokenProvider implements TokenProvider
                     'expires_in' => $this->lifetime,
                 ]]);
             } catch (HttpConnectionException $exception) {
-                if ($this->retries->waitBeforeRetry($attempt, null)) {
+                if ($this->retries->waitBeforeRetry($attempt, null, $startedAt)) {
                     continue;
                 }
 
@@ -187,7 +262,7 @@ class ClientCredentialsTokenProvider implements TokenProvider
                 return $response;
             }
 
-            if (RetryPolicy::isRetryableStatus($response->status()) && $this->retries->waitBeforeRetry($attempt, $response)) {
+            if (RetryPolicy::isRetryableStatus($response->status()) && $this->retries->waitBeforeRetry($attempt, $response, $startedAt)) {
                 continue;
             }
 
