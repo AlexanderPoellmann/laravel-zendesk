@@ -20,11 +20,11 @@ class AnonymousRequesterData
      * @throws InvalidArgumentException without a name or with an empty email address.
      */
     public function __construct(
-        public string $firstName = '',
-        public string $lastName = '',
-        public string $email = '',
-        public ?string $locale = null,
-        public ?string $name = null,
+        public readonly string $firstName = '',
+        public readonly string $lastName = '',
+        public readonly string $email = '',
+        public readonly ?string $locale = null,
+        public readonly ?string $name = null,
     ) {
         $this->assertNameAndEmail();
     }

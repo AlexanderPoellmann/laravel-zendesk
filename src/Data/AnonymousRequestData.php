@@ -3,9 +3,12 @@
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
 use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
+use AlexanderPoellmann\LaravelZendesk\Support\AdditionalAttributes;
 use InvalidArgumentException;
 
 /**
+ * A new anonymous request. Immutable: every property is readonly.
+ *
  * @see https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/#json-format
  */
 class AnonymousRequestData
@@ -13,25 +16,27 @@ class AnonymousRequestData
     /**
      * @param  array<int, string>  $uploads
      * @param  array<int, array{id: int, value: mixed}>  $customFields
-     * @param  array<string, mixed>  $additionalAttributes
+     * @param  array<string, mixed>  $additionalAttributes  A `comment` in it must be an array of comment fields, such as ['html_body' => '…'].
      *
-     * @throws InvalidArgumentException with a $ticketFormId below 1.
+     * @throws InvalidArgumentException with a $ticketFormId below 1, or an additionalAttributes `comment` that is not an array.
      */
     public function __construct(
-        public AnonymousRequesterData $requester,
-        public ?string $recipientEmailAddress,
-        public string $subject,
-        public string $body,
-        public ?Priority $priority = null,
-        public array $uploads = [],
-        public array $customFields = [],
-        public ?int $ticketFormId = null,
-        public ?string $type = null,
-        public array $additionalAttributes = [],
+        public readonly AnonymousRequesterData $requester,
+        public readonly ?string $recipientEmailAddress,
+        public readonly string $subject,
+        public readonly string $body,
+        public readonly ?Priority $priority = null,
+        public readonly array $uploads = [],
+        public readonly array $customFields = [],
+        public readonly ?int $ticketFormId = null,
+        public readonly ?string $type = null,
+        public readonly array $additionalAttributes = [],
     ) {
         if ($ticketFormId !== null && $ticketFormId < 1) {
             throw new InvalidArgumentException("The Zendesk request field [ticketFormId] must be a positive ID, [{$ticketFormId}] given.");
         }
+
+        AdditionalAttributes::assertComment($additionalAttributes, 'request');
     }
 
     /**

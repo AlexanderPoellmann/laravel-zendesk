@@ -54,12 +54,11 @@ it('rejects a missing email address with named arguments', function (string $cla
     expect(fn () => new $class(name: 'John Doe'))->toThrow(InvalidArgumentException::class, 'email address');
 })->with('people');
 
-it('rejects a name that was emptied after construction when building the payload', function (string $class): void {
+it('cannot have its name emptied after construction', function (string $class): void {
     $person = new $class('John', 'Doe', 'john@example.com');
-    $person->firstName = '';
-    $person->lastName = ' ';
 
-    expect(fn () => $person->toPayload())->toThrow(InvalidArgumentException::class, 'needs a name');
+    expect(fn () => $person->firstName = '')->toThrow(Error::class, 'Cannot modify readonly property')
+        ->and($person->toPayload()['name'])->toBe('Doe, John');
 })->with('people');
 
 it('accepts a name and an email address as named arguments only', function (): void {

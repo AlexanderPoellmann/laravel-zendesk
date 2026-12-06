@@ -26,11 +26,11 @@ class CommentData
      *                                  that is not a non-empty string, or an author ID below 1.
      */
     public function __construct(
-        public ?string $body = null,
-        public ?string $htmlBody = null,
-        public bool $public = true,
-        public array $uploads = [],
-        public ?int $authorId = null,
+        public readonly ?string $body = null,
+        public readonly ?string $htmlBody = null,
+        public readonly bool $public = true,
+        public readonly array $uploads = [],
+        public readonly ?int $authorId = null,
     ) {
         if (($body === null) === ($htmlBody === null)) {
             throw new InvalidArgumentException('A Zendesk comment takes exactly one of [body] and [htmlBody].');

@@ -3,10 +3,13 @@
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
 use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
+use AlexanderPoellmann\LaravelZendesk\Support\AdditionalAttributes;
 use AlexanderPoellmann\LaravelZendesk\Support\StringList;
 use InvalidArgumentException;
 
 /**
+ * A new ticket. Immutable: every property is readonly.
+ *
  * @see https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#json-format
  */
 class TicketData
@@ -15,29 +18,30 @@ class TicketData
      * Without $requester or $requesterId, Zendesk makes the authenticated user the requester.
      *
      * @param  array<int, string>  $uploads
-     * @param  array<string, mixed>  $additionalAttributes
+     * @param  array<string, mixed>  $additionalAttributes  A `comment` in it must be an array of comment fields, such as ['public' => false].
      * @param  list<string>  $tags  Sent as `tags`, which replaces the tags Zendesk would set.
      * @param  array<int, array{id: int, value: mixed}>  $customFields  As AnonymousRequestData's: sent as given.
      * @param  string|null  $type  "problem", "incident", "question" or "task".
      *
-     * @throws InvalidArgumentException with both $requester and $requesterId, an ID below 1, or a tag that is not a non-empty string.
+     * @throws InvalidArgumentException with both $requester and $requesterId, an ID below 1, a tag that is not a non-empty string,
+     *                                  or an additionalAttributes `comment` that is not an array.
      */
     public function __construct(
-        public string $subject,
-        public string $body,
-        public ?Priority $priority = null,
-        public array $uploads = [],
-        public array $additionalAttributes = [],
-        public ?TicketRequesterData $requester = null,
-        public ?int $requesterId = null,
-        public array $tags = [],
-        public array $customFields = [],
-        public ?string $externalId = null,
-        public ?int $ticketFormId = null,
-        public ?int $brandId = null,
-        public ?int $groupId = null,
-        public ?int $assigneeId = null,
-        public ?string $type = null,
+        public readonly string $subject,
+        public readonly string $body,
+        public readonly ?Priority $priority = null,
+        public readonly array $uploads = [],
+        public readonly array $additionalAttributes = [],
+        public readonly ?TicketRequesterData $requester = null,
+        public readonly ?int $requesterId = null,
+        public readonly array $tags = [],
+        public readonly array $customFields = [],
+        public readonly ?string $externalId = null,
+        public readonly ?int $ticketFormId = null,
+        public readonly ?int $brandId = null,
+        public readonly ?int $groupId = null,
+        public readonly ?int $assigneeId = null,
+        public readonly ?string $type = null,
     ) {
         if ($requester !== null && $requesterId !== null) {
             throw new InvalidArgumentException('A Zendesk ticket takes either a [requester] or a [requesterId], not both.');
@@ -50,6 +54,7 @@ class TicketData
         }
 
         StringList::assertNonEmptyStrings($tags, 'The Zendesk ticket [tags] must be a list of strings.', 'Every Zendesk ticket tag must be a non-empty string.');
+        AdditionalAttributes::assertComment($additionalAttributes, 'ticket');
     }
 
     /**

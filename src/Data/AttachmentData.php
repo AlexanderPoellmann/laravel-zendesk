@@ -5,9 +5,9 @@ namespace AlexanderPoellmann\LaravelZendesk\Data;
 class AttachmentData
 {
     public function __construct(
-        public string $filePath,
-        public string $mimeType,
-        public string $fileName,
+        public readonly string $filePath,
+        public readonly string $mimeType,
+        public readonly string $fileName,
     ) {}
 
     /** @return array{file: string, type: string, name: string} */

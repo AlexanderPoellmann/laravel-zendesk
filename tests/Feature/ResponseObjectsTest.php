@@ -10,6 +10,8 @@ use AlexanderPoellmann\LaravelZendesk\Data\TicketListResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\UploadResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
+use AlexanderPoellmann\LaravelZendesk\Tests\Fixtures\NestedResponse;
+use Illuminate\Validation\ValidationException;
 
 it('keeps the payload of every operation as raw()', function (Closure $operation, array $payload, string $key): void {
     $this->fakeZendesk([[$key => $payload, 'unrelated' => true]]);
@@ -53,9 +55,71 @@ it('keeps an array passed to from() as raw() for every response class', function
     'user' => [UserResponse::class, ['id' => 1, 'extra' => true]],
 ]);
 
-it('leaves raw() empty for an object not built from an array', function (): void {
-    expect((new TicketResponse(id: 1))->raw())->toBe([]);
+it('keeps raw() for every item of collect()', function (): void {
+    $rows = [['id' => 1, 'extra' => 'a'], ['id' => 2, 'extra' => 'b']];
+
+    $tickets = TicketResponse::collect($rows);
+    $collection = TicketResponse::collect(collect($rows));
+
+    expect(array_map(fn (TicketResponse $ticket): array => $ticket->raw(), $tickets))->toBe($rows)
+        ->and($collection->map(fn (TicketResponse $ticket): array => $ticket->raw())->all())->toBe($rows);
 });
+
+it('keeps raw() through factory()->from() and validateAndCreate()', function (): void {
+    $payload = ['id' => 1, 'extra' => true];
+
+    expect(TicketResponse::factory()->from($payload)->raw())->toBe($payload)
+        ->and(TicketResponse::factory()->withoutOptionalValues()->from($payload)->raw())->toBe($payload)
+        ->and(TicketResponse::validateAndCreate($payload)->raw())->toBe($payload);
+});
+
+it('still validates through the class pipeline', function (): void {
+    expect(fn () => TicketResponse::validateAndCreate(['subject' => 'no id']))
+        ->toThrow(ValidationException::class);
+});
+
+it('keeps raw() for nested data objects and collections', function (): void {
+    $ticket = ['id' => 1, 'extra' => 'a'];
+    $attachment = ['id' => 9, 'file_name' => 'a.png', 'content_type' => 'image/png', 'url' => 'u', 'content_url' => 'c', 'size' => 3];
+    $payload = ['ticket' => $ticket, 'attachments' => [$attachment], 'extra' => true];
+
+    $data = NestedResponse::from($payload);
+
+    expect($data->raw())->toBe($payload)
+        ->and($data->ticket->raw())->toBe($ticket)
+        ->and($data->attachments[0])->toBeInstanceOf(AttachmentResponse::class)
+        ->and($data->attachments[0]->raw())->toBe($attachment)
+        ->and($data->toArray())->toBe([
+            'ticket' => TicketResponse::from($ticket)->toArray(),
+            'attachments' => [AttachmentResponse::from($attachment)->toArray()],
+        ]);
+});
+
+it('keeps the attachments of an upload as the arrays Zendesk sent', function (): void {
+    $attachment = ['id' => 9, 'file_name' => 'a.png', 'content_type' => 'image/png', 'url' => 'u', 'content_url' => 'c'];
+    $upload = UploadResponse::from(['token' => 't', 'expires_at' => 'e', 'attachments' => [$attachment]]);
+
+    expect($upload->attachments)->toBe([$attachment]);
+});
+
+it('keeps the list payload as raw() when a ticket list is built with from()', function (): void {
+    $payload = ['tickets' => [['id' => 1, 'extra' => 'a']], 'count' => 1];
+
+    $list = TicketListResponse::from($payload);
+
+    expect($list->raw())->toBe($payload)
+        ->and($list->tickets[0]->raw())->toBe(['id' => 1, 'extra' => 'a']);
+});
+
+it('leaves raw() empty where magical creation does not run', function (Closure $build): void {
+    expect($build()->raw())->toBe([]);
+})->with([
+    'new' => [fn () => new TicketResponse(id: 1)],
+    'withoutMagicalCreation()' => [fn () => TicketResponse::factory()->withoutMagicalCreation()->from(['id' => 1])],
+    'ignoreMagicalMethod()' => [fn () => TicketResponse::factory()->ignoreMagicalMethod('fromArray')->from(['id' => 1])],
+    'several payloads' => [fn () => TicketResponse::from(['id' => 1], ['subject' => 'Help'])],
+    'a collection payload' => [fn () => TicketResponse::from(collect(['id' => 1]))],
+]);
 
 it('does not invent values Zendesk did not send', function (): void {
     $user = UserResponse::from(['id' => 55]);
