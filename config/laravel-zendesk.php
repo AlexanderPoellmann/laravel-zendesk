@@ -14,7 +14,28 @@ return [
     'username' => env('ZENDESK_USERNAME'),
     'token' => env('ZENDESK_TOKEN'),
     // Null defers to services.zendesk.auth, then automatic authentication.
+    // New values (HTTP core): client_credentials, token, api_token.
     'auth' => env('ZENDESK_AUTH_METHOD'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | OAuth
+    |--------------------------------------------------------------------------
+    |
+    | client_credentials fetches access tokens for an OAuth confidential client
+    | and caches them encrypted until shortly before they expire.
+    |
+    */
+    'client_id' => env('ZENDESK_CLIENT_ID'),
+    'client_secret' => env('ZENDESK_CLIENT_SECRET'),
+    'scope' => env('ZENDESK_SCOPE', 'read write'),
+    // Requested token lifetime in seconds (300 to 172800).
+    'token_lifetime' => env('ZENDESK_TOKEN_LIFETIME', 1800),
+    // Cache store for access tokens. Null uses the default cache store.
+    'token_cache_store' => env('ZENDESK_TOKEN_CACHE_STORE'),
+    // For token: a container-resolvable class implementing TokenProvider,
+    // used instead of the fixed token.
+    'token_provider' => null,
 
     /*
     |--------------------------------------------------------------------------

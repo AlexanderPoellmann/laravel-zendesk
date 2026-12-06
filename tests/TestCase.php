@@ -7,6 +7,7 @@ use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Http;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -16,6 +17,13 @@ use Throwable;
 abstract class TestCase extends Orchestra
 {
     protected array $zendeskHistory = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::preventStrayRequests();
+    }
 
     protected function getPackageProviders($app): array
     {

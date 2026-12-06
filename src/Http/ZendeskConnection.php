@@ -1,0 +1,272 @@
+<?php
+
+namespace AlexanderPoellmann\LaravelZendesk\Http;
+
+use AlexanderPoellmann\LaravelZendesk\Auth\AuthMethod;
+use AlexanderPoellmann\LaravelZendesk\Auth\ClientCredentialsTokenProvider;
+use AlexanderPoellmann\LaravelZendesk\Auth\StaticTokenProvider;
+use AlexanderPoellmann\LaravelZendesk\Contracts\TokenProvider;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Contracts\Config\Repository as Config;
+use Illuminate\Contracts\Container\BindingResolutionException;
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Encryption\StringEncrypter;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\PendingRequest;
+use InvalidArgumentException;
+
+/**
+ * Builds Zendesk API requests on Laravel's HTTP client.
+ *
+ * Config is read and validated on first use: anonymous requests need only the subdomain.
+ * The HTTP client factory is resolved for every request, so Http::fake() applies even
+ * when it is called after this connection was resolved.
+ */
+class ZendeskConnection
+{
+    private const string CONFIG = 'laravel-zendesk';
+
+    private const int DEFAULT_TOKEN_LIFETIME = 1800;
+
+    private const string DEFAULT_SCOPE = 'read write';
+
+    private static bool $apiTokenDeprecationTriggered = false;
+
+    /** scheme://subdomain.hostname[:port], without a trailing slash. */
+    private ?string $origin = null;
+
+    private ?string $subdomain = null;
+
+    private float $timeout = 30.0;
+
+    private float $connectTimeout = 5.0;
+
+    private ?AuthMethod $authMethod = null;
+
+    private ?TokenProvider $tokenProvider = null;
+
+    /** @var array{username: string, token: string}|null */
+    private ?array $basicCredentials = null;
+
+    public function __construct(
+        private readonly Container $container,
+        private readonly Config $config,
+    ) {}
+
+    /**
+     * A JSON request to {origin}/api/v2/ without credentials.
+     */
+    public function anonymous(): PendingRequest
+    {
+        return $this->newRequest()->baseUrl($this->origin().'/api/v2/');
+    }
+
+    /**
+     * A JSON request to {origin}/api/v2/ with the configured credentials.
+     */
+    public function authenticated(): PendingRequest
+    {
+        $method = $this->authMethod();
+
+        if ($method === AuthMethod::ApiToken) {
+            $credentials = $this->basicCredentials();
+
+            return $this->anonymous()->withBasicAuth($credentials['username'].'/token', $credentials['token']);
+        }
+
+        return $this->anonymous()->withToken($this->bearerTokenProvider()->token());
+    }
+
+    public function authMethod(): AuthMethod
+    {
+        if ($this->authMethod === null) {
+            $this->authMethod = AuthMethod::fromConfig($this->config->get(self::CONFIG.'.auth'));
+
+            if ($this->authMethod === AuthMethod::ApiToken) {
+                self::triggerApiTokenDeprecation();
+            }
+        }
+
+        return $this->authMethod;
+    }
+
+    /**
+     * The token provider for client_credentials and token; null for api_token.
+     */
+    public function tokenProvider(): ?TokenProvider
+    {
+        return $this->authMethod() === AuthMethod::ApiToken ? null : $this->bearerTokenProvider();
+    }
+
+    /**
+     * Let the next api_token connection trigger its deprecation again.
+     *
+     * @internal For tests.
+     */
+    public static function flushState(): void
+    {
+        self::$apiTokenDeprecationTriggered = false;
+    }
+
+    private function bearerTokenProvider(): TokenProvider
+    {
+        return $this->tokenProvider ??= $this->authMethod() === AuthMethod::ClientCredentials
+            ? $this->makeClientCredentialsProvider()
+            : $this->makeTokenProvider();
+    }
+
+    private function newRequest(): PendingRequest
+    {
+        $this->origin();
+
+        return $this->container->make(HttpFactory::class)
+            ->createPendingRequest()
+            ->acceptJson()
+            ->asJson()
+            ->timeout($this->timeout)
+            ->connectTimeout($this->connectTimeout);
+    }
+
+    private function origin(): string
+    {
+        if ($this->origin !== null) {
+            return $this->origin;
+        }
+
+        $subdomain = $this->string('subdomain') ?? throw ConfigurationException::missingSetting('subdomain', 'ZENDESK_SUBDOMAIN');
+        $scheme = strtolower($this->string('scheme') ?? 'https');
+        $hostname = $this->string('hostname') ?? 'zendesk.com';
+
+        $defaultPort = match ($scheme) {
+            'https' => 443,
+            'http' => 80,
+            default => throw ConfigurationException::invalidScheme($scheme),
+        };
+
+        $port = (int) $this->config->get(self::CONFIG.'.port');
+        $port = $port > 0 && $port !== $defaultPort ? ":{$port}" : '';
+
+        $this->subdomain = $subdomain;
+        $this->timeout = (float) ($this->config->get(self::CONFIG.'.timeout') ?? 30);
+        $this->connectTimeout = (float) ($this->config->get(self::CONFIG.'.connect_timeout') ?? 5);
+
+        return $this->origin = "{$scheme}://{$subdomain}.{$hostname}{$port}";
+    }
+
+    /** @return array{username: string, token: string} */
+    private function basicCredentials(): array
+    {
+        return $this->basicCredentials ??= [
+            'username' => $this->string('username') ?? throw ConfigurationException::missingSetting('username', 'ZENDESK_USERNAME'),
+            'token' => $this->string('token') ?? throw ConfigurationException::missingSetting('token', 'ZENDESK_TOKEN'),
+        ];
+    }
+
+    private function makeClientCredentialsProvider(): ClientCredentialsTokenProvider
+    {
+        $origin = $this->origin();
+        $clientId = $this->string('client_id') ?? throw ConfigurationException::missingSetting('client_id', 'ZENDESK_CLIENT_ID');
+        $clientSecret = $this->string('client_secret') ?? throw ConfigurationException::missingSetting('client_secret', 'ZENDESK_CLIENT_SECRET');
+        $scope = $this->string('scope') ?? self::DEFAULT_SCOPE;
+        $lifetime = $this->tokenLifetime();
+
+        return new ClientCredentialsTokenProvider(
+            request: fn (): PendingRequest => $this->newRequest(),
+            cache: $this->tokenCache(),
+            encrypter: $this->container->make(StringEncrypter::class),
+            tokenUrl: $origin.'/oauth/tokens',
+            subdomain: (string) $this->subdomain,
+            clientId: $clientId,
+            clientSecret: $clientSecret,
+            scope: $scope,
+            lifetime: $lifetime,
+        );
+    }
+
+    private function makeTokenProvider(): TokenProvider
+    {
+        $class = $this->string('token_provider');
+
+        if ($class === null) {
+            return new StaticTokenProvider(
+                $this->string('token') ?? throw ConfigurationException::missingSetting('token', 'ZENDESK_TOKEN', 'laravel-zendesk.token_provider'),
+            );
+        }
+
+        try {
+            $provider = $this->container->make($class);
+        } catch (BindingResolutionException $exception) {
+            throw ConfigurationException::invalidTokenProvider($class, $exception);
+        }
+
+        if (! $provider instanceof TokenProvider) {
+            throw ConfigurationException::invalidTokenProvider($class);
+        }
+
+        return $provider;
+    }
+
+    private function tokenCache(): CacheRepository
+    {
+        $store = $this->string('token_cache_store');
+
+        try {
+            return $this->container->make(CacheFactory::class)->store($store);
+        } catch (InvalidArgumentException $exception) {
+            throw ConfigurationException::invalidTokenCacheStore((string) $store, $exception);
+        }
+    }
+
+    private function tokenLifetime(): int
+    {
+        $value = $this->config->get(self::CONFIG.'.token_lifetime');
+
+        if ($value === null || $value === '') {
+            return self::DEFAULT_TOKEN_LIFETIME;
+        }
+
+        $lifetime = filter_var($value, FILTER_VALIDATE_INT);
+
+        if (! is_int($lifetime)
+            || $lifetime < ClientCredentialsTokenProvider::MIN_LIFETIME
+            || $lifetime > ClientCredentialsTokenProvider::MAX_LIFETIME) {
+            throw ConfigurationException::invalidTokenLifetime(
+                is_scalar($value) ? (string) $value : get_debug_type($value),
+                ClientCredentialsTokenProvider::MIN_LIFETIME,
+                ClientCredentialsTokenProvider::MAX_LIFETIME,
+            );
+        }
+
+        return $lifetime;
+    }
+
+    private function string(string $key): ?string
+    {
+        $value = $this->config->get(self::CONFIG.'.'.$key);
+
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $value = trim($value);
+
+        return $value === '' ? null : $value;
+    }
+
+    private static function triggerApiTokenDeprecation(): void
+    {
+        if (self::$apiTokenDeprecationTriggered) {
+            return;
+        }
+
+        self::$apiTokenDeprecationTriggered = true;
+
+        trigger_error(
+            'Zendesk API token authentication (ZENDESK_AUTH_METHOD=api_token) is deprecated: Zendesk deactivates all API tokens on 2027-04-30. '
+            .'Switch to [client_credentials] with an OAuth confidential client (ZENDESK_CLIENT_ID, ZENDESK_CLIENT_SECRET).',
+            E_USER_DEPRECATED,
+        );
+    }
+}
