@@ -239,6 +239,31 @@ it('keeps a fixed token when it is forgotten', function (): void {
         ->and(print_r($provider, true))->not->toContain('fixed-token');
 });
 
+it('copies itself with another token provider and leaves the original unchanged', function (): void {
+    Http::fake();
+    $connection = app(ZendeskConnection::class);
+    $original = $connection->tokenProvider();
+
+    $copy = $connection->withTokenProvider(new StaticTokenProvider('other-token'));
+    $copy->authenticated()->get('users/me.json');
+
+    expect($copy)->not->toBe($connection)
+        ->and($copy->tokenProvider())->toBeInstanceOf(StaticTokenProvider::class)
+        ->and($connection->tokenProvider())->toBe($original)
+        ->and($original)->toBeInstanceOf(ClientCredentialsTokenProvider::class);
+
+    Http::assertSentCount(1);
+    Http::assertSent(fn (Request $request): bool => $request->url() === 'https://example.zendesk.com/api/v2/users/me.json'
+        && $request->header('Authorization') === ['Bearer other-token']);
+});
+
+it('refuses another token provider with api_token', function (): void {
+    config()->set('laravel-zendesk.auth', 'api_token');
+
+    expect(fn () => captureZendeskDeprecations(fn () => app(ZendeskConnection::class)->withTokenProvider(new StaticTokenProvider('other-token'))))
+        ->toThrow(LogicException::class, 'A token provider is not used with the api_token auth method.');
+});
+
 it('uses the configured token provider class instead of the fixed token', function (): void {
     config()->set('laravel-zendesk.auth', 'token');
     config()->set('laravel-zendesk.token', 'fixed-token');

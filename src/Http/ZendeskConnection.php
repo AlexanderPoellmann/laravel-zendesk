@@ -17,6 +17,7 @@ use Illuminate\Contracts\Encryption\StringEncrypter;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\PendingRequest;
 use InvalidArgumentException;
+use LogicException;
 
 /**
  * Builds Zendesk API requests on Laravel's HTTP client.
@@ -242,6 +243,25 @@ class ZendeskConnection
     public function tokenProvider(): ?TokenProvider
     {
         return $this->authMethod() === AuthMethod::ApiToken ? null : $this->bearerTokenProvider();
+    }
+
+    /**
+     * A copy of this connection, of the same class and with the same settings, whose
+     * authenticated requests get their Bearer token from $provider. This connection is unchanged.
+     * Only for client_credentials and token: api_token sends no Bearer token.
+     *
+     * @internal For zendesk:check, to send users/me with a freshly fetched token.
+     */
+    public function withTokenProvider(TokenProvider $provider): static
+    {
+        if ($this->authMethod() === AuthMethod::ApiToken) {
+            throw new LogicException('A token provider is not used with the api_token auth method.');
+        }
+
+        $connection = clone $this;
+        $connection->tokenProvider = $provider;
+
+        return $connection;
     }
 
     /**

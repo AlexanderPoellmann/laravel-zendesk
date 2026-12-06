@@ -106,6 +106,18 @@ class ClientCredentialsTokenProvider implements TokenProvider
     }
 
     /**
+     * A new token from Zendesk, sent with the configured client secret: neither read from nor
+     * written to the cache or this instance's memory, so the token in use stays as it is.
+     *
+     * @internal For zendesk:check, which must prove the configured secret works even while
+     *           a token fetched with a previous secret is still cached.
+     */
+    public function fetchFresh(): string
+    {
+        return $this->fetchToken()[0];
+    }
+
+    /**
      * Drop the token from memory and from the cache, but only where it is still $rejected: a
      * fresh token another worker has cached meanwhile is kept. An entry that cannot be read is
      * dropped as well.
@@ -232,15 +244,24 @@ class ClientCredentialsTokenProvider implements TokenProvider
 
     /**
      * Send the token request and return its 2xx response: retried after a connection failure,
-     * 408, 429 or 5xx, never after another 4xx.
+     * 408, 429 or 5xx, never after another 4xx. The first attempt gets the full timeout, each
+     * retry at most the time left of max_retry_duration.
      */
     private function sendTokenRequest(): Response
     {
         $startedAt = RetryPolicy::now();
+        // Seconds of max_retry_duration left for the current retry; null for the first attempt.
+        $left = null;
 
         for ($attempt = 1; ; $attempt++) {
+            $request = ($this->request)();
+
+            if ($left !== null) {
+                $request = RetryPolicy::limitTimeout($request, $left);
+            }
+
             try {
-                $response = ($this->request)()->send(self::METHOD, $this->tokenUrl, ['json' => [
+                $response = $request->send(self::METHOD, $this->tokenUrl, ['json' => [
                     'grant_type' => 'client_credentials',
                     'client_id' => $this->clientId,
                     'client_secret' => $this->clientSecret,
@@ -248,7 +269,9 @@ class ClientCredentialsTokenProvider implements TokenProvider
                     'expires_in' => $this->lifetime,
                 ]]);
             } catch (HttpConnectionException $exception) {
-                if ($this->retries->waitBeforeRetry($attempt, null, $startedAt)) {
+                $left = $this->retries->waitBeforeRetry($attempt, null, $startedAt);
+
+                if ($left !== null) {
                     continue;
                 }
 
@@ -262,7 +285,11 @@ class ClientCredentialsTokenProvider implements TokenProvider
                 return $response;
             }
 
-            if (RetryPolicy::isRetryableStatus($response->status()) && $this->retries->waitBeforeRetry($attempt, $response, $startedAt)) {
+            $left = RetryPolicy::isRetryableStatus($response->status())
+                ? $this->retries->waitBeforeRetry($attempt, $response, $startedAt)
+                : null;
+
+            if ($left !== null) {
                 continue;
             }
 

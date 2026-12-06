@@ -276,15 +276,110 @@ it('counts the Retry-After wait towards max_retry_duration', function (): void {
         ->and($this->waits->getArrayCopy())->toBe([10000]);
 });
 
-it('allows a retry that ends exactly at max_retry_duration', function (): void {
+/**
+ * Fake every request with the callback and return the timeout each attempt was sent with.
+ *
+ * @return ArrayObject<int, float>
+ */
+function recordZendeskTimeouts(Closure $respond): ArrayObject
+{
+    $timeouts = new ArrayObject;
+
+    Http::fake(function (Request $request, array $options) use ($respond, $timeouts) {
+        if (! str_ends_with($request->url(), '/oauth/tokens')) {
+            $timeouts->append($options['timeout']);
+        }
+
+        return $respond($request);
+    });
+
+    return $timeouts;
+}
+
+it('allows a retry that starts with exactly one second of max_retry_duration left', function (): void {
     $this->freezeTime();
     Sleep::syncWithCarbon();
-    Http::fake(['*' => Http::sequence()->push([], 503, ['Retry-After' => '10'])->push([], 503, ['Retry-After' => '10'])->push(['ticket' => ['id' => 42]])]);
+    $responses = Http::sequence()->push([], 503, ['Retry-After' => '10'])->push([], 503, ['Retry-After' => '9'])->push(['ticket' => ['id' => 42]]);
+    $timeouts = recordZendeskTimeouts(fn (Request $request) => $responses($request));
 
     zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json');
 
+    // 10 s + 9 s waits: the third attempt starts at 19 s with 1 s left.
     expect(zendeskApiRequests())->toHaveCount(3)
-        ->and($this->waits->getArrayCopy())->toBe([10000, 10000]);
+        ->and($this->waits->getArrayCopy())->toBe([10000, 9000])
+        ->and($timeouts->getArrayCopy())->toBe([30.0, 10.0, 1.0]);
+});
+
+it('does not retry when less than one second of max_retry_duration would be left', function (): void {
+    $this->freezeTime();
+    Sleep::syncWithCarbon();
+    $timeouts = recordZendeskTimeouts(function () {
+        $this->travel(9001)->milliseconds();
+
+        return Http::response([], 503, ['Retry-After' => '10']);
+    });
+
+    $exception = $this->thrownBy(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'));
+
+    // 9.001 s + 10 s leaves 0.999 s: no retry, the 503 is thrown.
+    expect($exception)->toBeInstanceOf(ServerException::class)
+        ->and(zendeskApiRequests())->toHaveCount(1)
+        ->and($this->waits->getArrayCopy())->toBe([])
+        ->and($timeouts->getArrayCopy())->toBe([30.0]);
+});
+
+it('gives each retry only the time left of max_retry_duration as its timeout', function (): void {
+    $this->freezeTime();
+    Sleep::syncWithCarbon();
+    $timeouts = recordZendeskTimeouts(function () {
+        // Every attempt takes 5 seconds before Zendesk answers 503.
+        $this->travel(5)->seconds();
+
+        return Http::response([], 503, ['Retry-After' => '1']);
+    });
+
+    expect(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'))->toThrow(ServerException::class);
+
+    // Retry 1 starts at 6 s: 20 - 5 - 1 = 14 s left. Retry 2 starts at 12 s: 20 - 11 - 1 = 8 s left.
+    expect(zendeskApiRequests())->toHaveCount(3)
+        ->and($this->waits->getArrayCopy())->toBe([1000, 1000])
+        ->and($timeouts->getArrayCopy())->toBe([30.0, 14.0, 8.0]);
+});
+
+it('limits the timeout of a retry after a connection failure as well', function (): void {
+    $this->freezeTime();
+    Sleep::syncWithCarbon();
+    $timeouts = recordZendeskTimeouts(function (Request $request) {
+        $this->travel(5)->seconds();
+
+        return TestCase::zendeskCurlFailure(28)($request);
+    });
+
+    expect(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'))->toThrow(ConnectionException::class);
+
+    // Backoff waits with jitter: each retry gets 20 s minus the time since the first attempt started and its wait.
+    [$wait1, $wait2] = $this->waits->getArrayCopy();
+    expect(zendeskApiRequests())->toHaveCount(3)
+        ->and($timeouts->getArrayCopy())->toBe([30.0, (20000 - 5000 - $wait1) / 1000, (20000 - 10000 - $wait1 - $wait2) / 1000]);
+});
+
+it('keeps a shorter configured timeout for retries', function (): void {
+    config()->set('laravel-zendesk.timeout', 5);
+    $this->freezeTime();
+    $timeouts = recordZendeskTimeouts(fn () => Http::response([], 503));
+
+    expect(fn () => zendeskRunner()->send('find ticket', 'GET', 'tickets/42.json'))->toThrow(ServerException::class);
+
+    expect($timeouts->getArrayCopy())->toBe([5.0, 5.0, 5.0]);
+});
+
+it('sends a write once with the full timeout', function (): void {
+    $this->freezeTime();
+    $timeouts = recordZendeskTimeouts(fn () => Http::response([], 503));
+
+    expect(fn () => zendeskRunner()->send('create ticket', 'POST', 'tickets.json', ['json' => ['ticket' => []]]))->toThrow(ServerException::class);
+
+    expect($timeouts->getArrayCopy())->toBe([30.0]);
 });
 
 it('uses the configured max_retry_duration', function (): void {

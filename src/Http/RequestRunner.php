@@ -22,9 +22,11 @@ use WeakMap;
  * a rejected OAuth token once, and turns every failure into one of the package's exceptions.
  *
  * Retries: GET and HEAD only, at most RetryPolicy::MAX_ATTEMPTS attempts, after a connection
- * failure, 408, 429 or 5xx, and none that would start more than max_retry_duration seconds
- * after the first attempt started (the token request inside it included). Writes are sent
- * once: after a lost response Zendesk may already have processed them.
+ * failure, 408, 429 or 5xx, and none that would start with less than RetryPolicy::MIN_RETRY_SECONDS
+ * of max_retry_duration left, counted from the start of the first attempt (the token request
+ * inside it included). The first attempt gets the full timeout; each retry gets at most the time
+ * left of max_retry_duration. Writes are sent once with the full timeout: after a lost response
+ * Zendesk may already have processed them.
  *
  * 401 refresh: for every method, because Zendesk processed nothing. The token provider is told
  * which token was rejected and forgets it, and the request is resent once if token() then
@@ -75,15 +77,24 @@ class RequestRunner
         $refreshed = false;
         $attempt = 1;
         $startedAt = RetryPolicy::now();
+        // Seconds of max_retry_duration left for the current retry; null for the first attempt.
+        $left = null;
 
         while (true) {
             $request = $authenticated ? $this->connection->authenticated() : $this->connection->anonymous();
             [$bearer, $redact] = self::credentials($request);
 
+            if ($left !== null) {
+                $request = RetryPolicy::limitTimeout($request, $left);
+            }
+
             try {
                 $response = self::dispatch($request, $method, $url, $options);
             } catch (HttpConnectionException $exception) {
-                if ($policy?->waitBeforeRetry($attempt, null, $startedAt) === true) {
+                $next = $policy?->waitBeforeRetry($attempt, null, $startedAt);
+
+                if ($next !== null) {
+                    $left = $next;
                     $attempt++;
 
                     continue;
@@ -109,7 +120,12 @@ class RequestRunner
                 continue;
             }
 
-            if ($policy !== null && RetryPolicy::isRetryableStatus($response->status()) && $policy->waitBeforeRetry($attempt, $response, $startedAt)) {
+            $next = $policy !== null && RetryPolicy::isRetryableStatus($response->status())
+                ? $policy->waitBeforeRetry($attempt, $response, $startedAt)
+                : null;
+
+            if ($next !== null) {
+                $left = $next;
                 $attempt++;
 
                 continue;

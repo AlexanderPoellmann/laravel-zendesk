@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 
 beforeEach(function (): void {
     config()->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
@@ -557,6 +558,55 @@ it('stops retrying the token request when the next attempt would start after max
         ->and(zendeskTokenRequests())->toBe(2);
 });
 
+/**
+ * Fake the token endpoint with the callback and return the timeout each token request was sent with.
+ *
+ * @return ArrayObject<int, float>
+ */
+function recordZendeskTokenTimeouts(Closure $respond): ArrayObject
+{
+    $timeouts = new ArrayObject;
+
+    Http::fake(['*/oauth/tokens' => function (Request $request, array $options) use ($respond, $timeouts) {
+        $timeouts->append($options['timeout']);
+
+        return $respond();
+    }]);
+
+    return $timeouts;
+}
+
+it('gives each token request retry only the time left of max_retry_duration as its timeout', function (): void {
+    $this->freezeTime();
+    Sleep::syncWithCarbon();
+    $timeouts = recordZendeskTokenTimeouts(function () {
+        $this->travel(5)->seconds();
+
+        return Http::response([], 503, ['Retry-After' => '1']);
+    });
+
+    expect(fn () => zendeskTokenProvider()->token())->toThrow(ServerException::class);
+
+    // Retry 1 starts at 6 s: 20 - 5 - 1 = 14 s left. Retry 2 starts at 12 s: 20 - 11 - 1 = 8 s left.
+    expect($timeouts->getArrayCopy())->toBe([30.0, 14.0, 8.0])
+        ->and($this->waits->getArrayCopy())->toBe([1000, 1000]);
+});
+
+it('does not retry the token request when less than one second of max_retry_duration would be left', function (): void {
+    $this->freezeTime();
+    Sleep::syncWithCarbon();
+    $timeouts = recordZendeskTokenTimeouts(function () {
+        $this->travel(9001)->milliseconds();
+
+        return Http::response([], 503, ['Retry-After' => '10']);
+    });
+
+    expect(fn () => zendeskTokenProvider()->token())->toThrow(ServerException::class);
+
+    expect($timeouts->getArrayCopy())->toBe([30.0])
+        ->and($this->waits->getArrayCopy())->toBe([]);
+});
+
 it('does not retry the token request with max_retry_duration 0', function (): void {
     config()->set('laravel-zendesk.max_retry_duration', 0);
     Http::fake(['*/oauth/tokens' => Http::sequence()->push([], 503)->push(tokenResponse('access-1')[0])]);
@@ -603,3 +653,32 @@ it('rejects a token lifetime outside the Zendesk range', function (int $lifetime
         lifetime: $lifetime,
     ))->toThrow(ConfigurationException::class, 'Use whole seconds from 300 to 172800.');
 })->with([299, 172801]);
+
+it('fetches a fresh token without reading or writing the cache or its memory', function (): void {
+    fakeZendeskTokens(tokenResponse('cached-1'), tokenResponse('fresh-1'));
+    $provider = zendeskTokenProvider();
+    expect($provider->token())->toBe('cached-1');
+    $cached = Cache::store('array')->get($provider->cacheKey());
+
+    expect($provider->fetchFresh())->toBe('fresh-1')
+        ->and(Cache::store('array')->get($provider->cacheKey()))->toBe($cached)
+        ->and($provider->token())->toBe('cached-1')
+        ->and(zendeskTokenRequests())->toBe(2);
+
+    // The memory still holds the cached token: with the cache emptied, token() returns it without a request.
+    Cache::store('array')->flush();
+
+    expect($provider->token())->toBe('cached-1')
+        ->and(zendeskTokenRequests())->toBe(2);
+});
+
+it('reports a rejected fresh token request like any token request', function (): void {
+    Http::fake(['*/oauth/tokens' => Http::response(['error' => 'invalid_client', 'error_description' => 'Client authentication failed.'], 401)]);
+
+    $exception = $this->thrownBy(fn () => zendeskTokenProvider()->fetchFresh());
+
+    expect($exception)->toBeInstanceOf(AuthenticationException::class)
+        ->and($exception->getMessage())->toBe('Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 401 Unauthorized (invalid_client): Client authentication failed.');
+
+    expectNoTokenSecrets($exception);
+});

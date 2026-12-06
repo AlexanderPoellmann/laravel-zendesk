@@ -66,7 +66,7 @@ php artisan vendor:publish --tag="zendesk-config"
 | `connect_timeout` | `ZENDESK_CONNECT_TIMEOUT` | `5` | Seconds to wait for a connection; a number greater than 0. |
 | `timeout` | `ZENDESK_TIMEOUT` | `30` | Seconds to wait for a whole response, per attempt; a number greater than 0. |
 | `max_retry_wait` | `ZENDESK_MAX_RETRY_WAIT` | `10` | The longest `Retry-After`, in seconds, that a retried read or token request waits for. A longer one ends the retries at once. |
-| `max_retry_duration` | `ZENDESK_MAX_RETRY_DURATION` | `20` | Seconds after the start of the first attempt after which no retry of a read or token request starts; `0` turns retries off. See [Retries](#retries). |
+| `max_retry_duration` | `ZENDESK_MAX_RETRY_DURATION` | `20` | Seconds from the start of the first attempt by which every retry of a read or token request ends: a retry starts only with at least 1 second left and gets that time as its timeout; `0` turns retries off. See [Retries](#retries). |
 
 The configuration is read and validated on first use, so a missing or invalid value throws a `ConfigurationException` from the first Zendesk call, not when the app boots. The message names the environment variable to fix, for example `Invalid Zendesk subdomain [acme.zendesk.com] (laravel-zendesk.subdomain, ZENDESK_SUBDOMAIN). Set only the subdomain: ZENDESK_SUBDOMAIN=acme.` A timeout that is not a number greater than 0 is rejected rather than read as 0, which Guzzle takes as no timeout at all.
 
@@ -78,7 +78,15 @@ To find a missing or wrong setting right after a deploy instead of on the first 
 php artisan zendesk:check
 ```
 
-It validates the configuration, gets an access token (with `client_credentials` and `token`) and loads the authenticated user with `users()->me()`. It prints the settings in use (subdomain, origin, auth method, scope, token lifetime and cache store or token provider, timeouts and retry limits), then the user's ID, name, email address and role; with `api_token` it also prints the deprecation hint. It never prints the client secret, a token, an API token, the client ID or the username. It exits with 0 when everything works and with 1 otherwise, printing the exception class and its message:
+It validates the configuration, gets an access token (with `client_credentials` and `token`) and loads the authenticated user with `users()->me()`. It prints the settings in use (subdomain, origin, auth method, scope, token lifetime and cache store or token provider, timeouts and retry limits), then the user's ID, name, email address and role; with `api_token` it also prints the deprecation hint. It never prints the client secret, a token, an API token, the client ID or the username. It exits with 0 when everything works and with 1 otherwise, printing the exception class and its message.
+
+What a successful check proves depends on the auth method:
+
+- **`client_credentials`:** the check always fetches a new token with the configured client ID, secret and scope, even when a token is cached, and loads the user with that new token (`Access token ... obtained, fetched now (not from cache)`). A cached token would prove nothing about the secret: the cache key leaves the secret out, so after a deploy with a mistyped `ZENDESK_CLIENT_SECRET` the previous release's token would still work until it expires. The new token is not cached, and the cached one is left as it is.
+- **`token`:** it uses the fixed token (`obtained (fixed token)`) or calls your token provider's `token()`, which may return a cached token (`obtained from App\Zendesk\MyTokenProvider (may be cached)`).
+- **`api_token`:** it sends the username and API token with `users()->me()`.
+
+The output contains the integration user's name and email address, so they end up in your deploy logs. A wrong secret with a valid token in the cache fails like this:
 
 ```
    INFO  Zendesk configuration.
@@ -91,7 +99,7 @@ It validates the configuration, gets an access token (with `client_credentials` 
    ERROR  AlexanderPoellmann\LaravelZendesk\Exceptions\AuthenticationException: Zendesk operation [fetch access token] failed: POST https://acme.zendesk.com/oauth/tokens returned 401 Unauthorized (invalid_client): Client authentication failed.
 ```
 
-The check sends real requests to Zendesk: with `client_credentials` the token request, whose token it caches like any other, and `GET /api/v2/users/me.json`.
+The check sends real requests to Zendesk: with `client_credentials` the token request, and `GET /api/v2/users/me.json`.
 
 ## Authentication
 
@@ -440,18 +448,18 @@ Request and response bodies can therefore contain personal data, and so can the 
 
 ## Retries
 
-- **Reads** (`GET` and `HEAD`) are retried after a connection failure or a 408, 429 or 5xx response, with at most 3 attempts in all, and only while the time since the first attempt started plus the next wait stays within `max_retry_duration` seconds (20 by default). A `Retry-After` up to `max_retry_wait` seconds (10 by default) is honoured; a longer one ends the retries at once. Without it, the waits are about 0.2 and 0.6 seconds. The `client_credentials` token request is retried the same way, under its own limit.
+- **Reads** (`GET` and `HEAD`) are retried after a connection failure or a 408, 429 or 5xx response, with at most 3 attempts in all, and only while at least 1 second of `max_retry_duration` (20 seconds by default) is left after the next wait. A `Retry-After` up to `max_retry_wait` seconds (10 by default) is honoured; a longer one ends the retries at once. Without it, the waits are about 0.2 and 0.6 seconds. The `client_credentials` token request is retried the same way, under its own limit.
 - **Writes** (create, update, comment, delete, upload, anonymous request) are sent once. After a lost response Zendesk may already have processed them.
 - **After a 401**, the token is replaced and the request is sent once more if the token changed (see [After a 401](#client_credentials-default)). This is not a retry: it also happens for writes and inside `withoutRetries()`.
 
-**How long a read can take.** Three settings work together: `timeout` limits each attempt, `max_retry_wait` limits a single wait that `Retry-After` asks for, and `max_retry_duration` limits the whole retry phase. Before each retry the package adds the time since the first attempt started to the planned wait; if the sum exceeds `max_retry_duration`, it throws the last error instead of waiting. A retry can therefore start at most `max_retry_duration` seconds after the first attempt, and the worst case is `max_retry_duration + timeout`:
+**How long a read can take.** Three settings work together: `timeout` limits each attempt, `max_retry_wait` limits a single wait that `Retry-After` asks for, and `max_retry_duration` limits the whole retry phase. The first attempt gets the full `timeout`. Before each retry the package subtracts the time since the first attempt started and the planned wait from `max_retry_duration`; if less than 1 second is left, it throws the last error instead of waiting. Otherwise the retry gets the time that is left as its timeout, or `timeout` if that is shorter. A read therefore ends at most `max_retry_duration` seconds after it started, or one `timeout` after it when the first attempt alone takes longer: the worst case is the longer of `timeout` and `max_retry_duration`, with the waits included:
 
-| | Without `max_retry_duration` | With the defaults (20 s) |
+| | Without `max_retry_duration` | With the defaults (`timeout` 30 s, `max_retry_duration` 20 s) |
 |---|---|---|
-| A read, token cached | 3 × 30 s + 2 × 10 s = 110 s | 20 s + 30 s = 50 s |
-| A read that first fetches a `client_credentials` token | 110 s + 110 s = 220 s | 50 s for the token request, which leaves the read no time to retry, + 30 s = 80 s |
+| A read, token cached | 3 × 30 s + 2 × 10 s = 110 s | 30 s: a 30-second first attempt is not retried, and the retries after a faster one end 20 s after the start |
+| A read that first fetches a `client_credentials` token | 110 s + 110 s = 220 s | 30 s for the token request, which leaves the read no time to retry, + 30 s for the read's first attempt = 60 s |
 
-Fast failures still get all 3 attempts, with waits of about 0.2 and 0.6 seconds. A slow failure, such as a 15-second 503, is retried once at most. `ZENDESK_MAX_RETRY_DURATION=0` turns retries off for reads and the token request. The time the token request takes inside a read counts towards that read's limit. The resend after a 401 is not a retry and is not limited, so a read that gets a 401 can take one more token request and attempt.
+Fast failures still get all 3 attempts, with waits of about 0.2 and 0.6 seconds. A slow failure, such as a 15-second 503, is retried once at most, with a timeout of the about 4.8 seconds left. `ZENDESK_MAX_RETRY_DURATION=0` turns retries off for reads and the token request. The time the token request takes inside a read counts towards that read's limit. The resend after a 401 is not a retry and is not limited, so a read that gets a 401 can take one more token request and attempt.
 
 `withoutRetries()` switches read retries off for everything inside the callback, for example when a read must fail fast:
 
