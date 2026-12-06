@@ -28,9 +28,18 @@ beforeEach(function (): void {
 /** Run zendesk:check and return its exit code and output. */
 function runZendeskCheck(): array
 {
-    $messages = captureZendeskDeprecations(function () use (&$code): void {
-        $code = Artisan::call('zendesk:check');
-    });
+    // Pin the terminal width: the detail rows only get their dot leaders when the value fits,
+    // so long values (such as a provider class name) would otherwise depend on the console.
+    $columns = getenv('COLUMNS');
+    putenv('COLUMNS=200');
+
+    try {
+        $messages = captureZendeskDeprecations(function () use (&$code): void {
+            $code = Artisan::call('zendesk:check');
+        });
+    } finally {
+        putenv($columns === false ? 'COLUMNS' : 'COLUMNS='.$columns);
+    }
 
     return [$code, Artisan::output(), $messages];
 }
