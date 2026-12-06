@@ -2,6 +2,26 @@
 
 All notable changes to `laravel-zendesk` will be documented in this file.
 
+## v0.2.1: safety fixes - 2026-12-06
+
+This release fixes two ways the package could quietly change data in your Zendesk account.
+
+### Writes are no longer retried automatically.
+
+Before, a response timeout or certain SSL errors could make the package send createTicket(), createAnonymousRequest(), updates, deletes and uploads up to three times, which could create duplicate tickets. Now only reads (GET/HEAD) are retried, after a connection error or a 408, 419 or 504 response, at most twice. Every write is sent once.
+
+Who is affected: applications that counted on the package to resend failed writes.
+
+What to do: catch ZendeskException on writes. After a timeout the write may or may not have happened, so check before you send it again. withoutRetries() keeps working but now only affects reads.
+
+### createOrUpdateUser() no longer sends role unless you pass one.
+
+It used to always send role: end-user. Zendesk matches users by email, so calling it with an agent's email address demoted that agent to end user. New users still become end users by Zendesk's default.
+
+Who is affected: code that relied on this call to set an existing user back to end-user.
+
+What to do: pass role: UserRoles::EndUser explicitly where you want that.
+
 ## v0.2.0: ticket management, ticket-scoped operations and safe retries - 2026-12-05
 
 This release adds authenticated ticket management, operations on a single ticket, user lookups and a way to send state-changing requests without automatic retries. It also contains breaking changes; read "Upgrading" before you update.
