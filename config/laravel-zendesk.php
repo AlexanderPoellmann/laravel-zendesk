@@ -6,7 +6,7 @@ return [
     | Zendesk connection
     |--------------------------------------------------------------------------
     |
-    | Anonymous requests, such as anonymous requests and uploads, only need the
+    | Anonymous operations, such as anonymous requests and uploads, only need the
     | subdomain. Authenticated operations use one of three modes (auth):
     |
     | client_credentials  An OAuth confidential client: the package fetches

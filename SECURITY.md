@@ -7,7 +7,7 @@
 | 0.3.x | Yes |
 | 0.2.x and older | No |
 
-Security fixes are released for the latest 0.3 version only. Upgrade with the help of [UPGRADING.md](UPGRADING.md).
+Security fixes are released for the latest 0.3 version only. Upgrade with the help of [UPGRADING.md](https://github.com/AlexanderPoellmann/laravel-zendesk/blob/main/UPGRADING.md).
 
 ## Reporting a vulnerability
 

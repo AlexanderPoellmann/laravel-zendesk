@@ -17,12 +17,12 @@ A Laravel package for the [Zendesk Support API][zd-tickets], built on Laravel's 
 - [Customising](#customising)
 - [Deprecations](#deprecations)
 
-Upgrading from 0.2? Read [UPGRADING.md](UPGRADING.md) first.
+Upgrading from 0.2? Read [UPGRADING.md](https://github.com/AlexanderPoellmann/laravel-zendesk/blob/main/UPGRADING.md) first.
 
 ## Introduction and requirements
 
 - PHP 8.4 or later
-- Laravel 12 or 13
+- Laravel 12.28 or later, or Laravel 13
 
 The package covers the parts of the Zendesk Support API that a typical Laravel application needs:
 
@@ -156,7 +156,7 @@ Zendesk::tickets()->find(42);
 | `uploads()` | `create(AttachmentData)`, `createAnonymous(AttachmentData)` |
 | `http()`, `anonymousHttp()` | a raw `PendingRequest` for any other endpoint |
 
-IDs below 1 and other invalid input throw an `InvalidArgumentException` before anything is sent. Response objects (`TicketResponse`, `UserResponse`, …) are [spatie/laravel-data](https://github.com/spatie/laravel-data) objects; a field Zendesk did not send is `null`, and `raw()` returns the whole payload, including fields the class has no property for.
+IDs below 1 and other invalid input throw an `InvalidArgumentException` before anything is sent. Response objects (`TicketResponse`, `UserResponse`, …) are [spatie/laravel-data](https://github.com/spatie/laravel-data) objects; a field Zendesk did not send is `null`, or `[]` for array fields such as `tags`, and `raw()` returns the whole payload, including fields the class has no property for.
 
 ### Tickets
 
@@ -247,11 +247,16 @@ $loaded = $ticket->find();
 try {
     $ticket->update(['status' => 'solved'], ifUnmodifiedSince: $loaded->updated_at);
 } catch (ConflictException $e) {
-    if ($e->errorCode() === 'UpdateConflict') {
-        // Someone else changed the ticket: reload it, check your change still applies, and retry.
+    if ($e->errorCode() !== 'UpdateConflict') {
+        throw $e;
     }
 
-    throw $e;
+    // Someone else changed the ticket: reload it, check your change still applies, and retry once.
+    $loaded = $ticket->find();
+
+    if ($loaded->status !== 'closed') {
+        $ticket->update(['status' => 'solved'], ifUnmodifiedSince: $loaded->updated_at);
+    }
 }
 ```
 
@@ -283,17 +288,17 @@ For a contact form, prefer a `TicketRequesterData` on an authenticated ticket ov
 
 ```php
 zendesk()->tickets()->create(new TicketData(
-    subject: $request->input('subject'),
-    body: $request->input('message'),
+    subject: $request->string('subject')->toString(),
+    body: $request->string('message')->toString(),
     requester: new TicketRequesterData(
-        email: $request->input('email'),
-        firstName: $request->input('first_name'),
-        lastName: $request->input('last_name'),
+        email: $request->string('email')->toString(),
+        firstName: $request->string('first_name')->toString(),
+        lastName: $request->string('last_name')->toString(),
     ),
 ));
 ```
 
-`TicketRequesterData` takes `email` (required), `firstName`, `lastName` or `name`, and `localeId`. Without any name, the `name` key is left out and Zendesk cannot create a new user.
+`$request->string()` turns a missing field into an empty string instead of `null`, which the `string` parameters would reject with a `TypeError`; validate the input first in a real form. `TicketRequesterData` takes `email` (required), `firstName`, `lastName` or `name`, and `localeId`. Without any name, the `name` key is left out and Zendesk cannot create a new user.
 
 ### Anonymous requests
 
@@ -399,7 +404,7 @@ public function handle(): void
 
 **`context()`.** Every package exception has `context()`, which Laravel adds to the log entry when the exception is reported: operation, method, URL and, where known, status, error code, request ID and `Retry-After`. Use it in your own log calls as well: `Log::warning('Zendesk update failed', $e->context())`.
 
-**Messages.** A message names the operation, the HTTP method and the full URL, and for API errors the response body, cut to 2 KB (`responseBody()` keeps it whole). Credentials (tokens, the client secret, Basic auth) are never part of a message or of `context()`, and token endpoint errors never include a body. The body Zendesk returns can, however, contain personal data such as names and email addresses, so treat messages and logs accordingly.
+**Messages.** A message names the operation, the HTTP method and the full URL, and for API errors the response body, cut to 2 KB (`responseBody()` keeps it whole). Credentials (tokens, the client secret, Basic auth) are never part of a message or of `context()`, and token endpoint errors never include a body. The body Zendesk returns can, however, contain personal data such as names and email addresses, so treat messages and logs accordingly. The `client_credentials` token request (the client secret in its body, the access token in its response) goes through Laravel's HTTP client and its events like any other request, so request watchers such as Telescope record it unless you filter it.
 
 ## Retries
 
@@ -415,7 +420,26 @@ use AlexanderPoellmann\LaravelZendesk\Zendesk;
 $ticket = zendesk()->withoutRetries(fn (Zendesk $zendesk) => $zendesk->tickets()->find(42));
 ```
 
-Because writes are never resent automatically, a queued job that creates tickets can still create a duplicate: when the response is lost (`ConnectionException` with `outcomeUnknown()` true) and the job is retried, Zendesk may already have created the first ticket. Until the package supports idempotency keys, give such tickets an `externalId` and check for it before creating again, or do not retry after an unknown outcome.
+Because writes are never resent automatically, a queued job that creates tickets can still create a duplicate: when the response is lost (`ConnectionException` with `outcomeUnknown()` true) and the job is retried, Zendesk may already have created the first ticket. Zendesk does not reject a second ticket with the same external ID ([external IDs don't have to be unique][zd-list-tickets]), so an `externalId` alone does not prevent the duplicate. After such a failure, look the ticket up before you create it again, or do not retry after an unknown outcome:
+
+```php
+use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
+
+$ticket = new TicketData(subject: 'Order 1001', body: '...', externalId: 'order-1001');
+
+try {
+    zendesk()->tickets()->create($ticket);
+} catch (ConnectionException $e) {
+    if (! $e->outcomeUnknown()) {
+        throw $e; // certainly not sent: safe to retry
+    }
+
+    if (zendesk()->tickets()->list(['external_id' => 'order-1001'])->tickets === []) {
+        zendesk()->tickets()->create($ticket);
+    }
+}
+```
 
 ## Testing your app
 
@@ -484,7 +508,7 @@ Http::globalOptions(['proxy' => 'http://proxy.internal:3128']);
 
 ## Deprecations
 
-The deprecated API keeps working until 1.0 and triggers one `E_USER_DEPRECATED` per process for each name.
+The deprecated API keeps working until 1.0 and triggers at most one `E_USER_DEPRECATED` per process for each name. The enum aliases trigger theirs only when the old name is loaded first, before the new one.
 
 | Deprecated | Replacement | Removed |
 |---|---|---|
@@ -503,7 +527,7 @@ The deprecated API keeps working until 1.0 and triggers one `E_USER_DEPRECATED` 
 | `Enums\UserRoles` | `Enums\UserRole` | 1.0 |
 | `ZENDESK_AUTH_METHOD=api_token` | `client_credentials` | after 2027-04-30, when Zendesk deactivates API tokens |
 
-See [UPGRADING.md](UPGRADING.md) for the details.
+See [UPGRADING.md](https://github.com/AlexanderPoellmann/laravel-zendesk/blob/main/UPGRADING.md) for the details.
 
 ## Contributing, security and license
 
@@ -518,6 +542,7 @@ See [UPGRADING.md](UPGRADING.md) for the details.
 [zd-comments]: https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_comments/#json-format
 [zd-create-request]: https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/#create-request
 [zd-grant]: https://developer.zendesk.com/api-reference/ticketing/oauth/grant_type_tokens/#client-credentials-grant-type
+[zd-list-tickets]: https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#list-tickets
 [zd-migration]: https://developer.zendesk.com/documentation/authentication/oauth-migration/
 [zd-new-requester]: https://developer.zendesk.com/documentation/ticketing/managing-tickets/creating-and-updating-tickets/#creating-a-ticket-with-a-new-requester
 [zd-oauth-client]: https://support.zendesk.com/hc/en-us/articles/4408845965210-Using-OAuth-authentication-with-your-application

@@ -4,6 +4,8 @@
 
 0.3 replaces Zendesk's unmaintained PHP client (`zendesk/zendesk_api_client_php`) with Laravel's HTTP client, logs in with OAuth `client_credentials` by default, and adds a resource API (`tickets()`, `users()`, `requests()`, `uploads()`). The sections below are ordered by what breaks first: configuration fails on the first Zendesk call, removed methods fail where they are called, deprecated methods keep working until 1.0.
 
+0.3 requires PHP 8.4 or later and Laravel 12.28 or later, or Laravel 13. 0.2 accepted any Laravel 12 version.
+
 See the [README](README.md) for the full documentation.
 
 ### 1. Configuration and login
@@ -112,8 +114,11 @@ At runtime the old and new enum names are the same class, but PHPStan sees two t
 
 - **Priority.** `TicketData` and `AnonymousRequestData` no longer send `priority: normal` by default. Without a priority, none is sent and Zendesk's default applies; a `priority` in `additionalAttributes` is then sent as given.
 - **Names.** `firstName` and `lastName` are still sent as "Last, First". When one part is empty, only the other is sent, without a stray comma. Pass `name:` to send a name as it is (README: [Name format](README.md#name-format)).
-- **Recipient.** A `null` or empty `recipientEmailAddress` is left out of an anonymous request.
-- **IDs.** Ticket and user IDs below 1 throw an `InvalidArgumentException` before anything is sent.
+- **Recipient and type.** A `null` or empty `recipientEmailAddress` and an empty `type` are left out of an anonymous request.
+- **IDs.** Ticket and user IDs below 1 throw an `InvalidArgumentException` before anything is sent, and so does a `ticketFormId` below 1 on `TicketData` and `AnonymousRequestData`.
+- **Requesters and users.** `UserData` and `AnonymousRequesterData` throw an `InvalidArgumentException` without a usable name or with an empty email address; 0.2 sent the name `", "`. This also applies to the deprecated `createOrUpdateUser()` and `createAnonymousRequest()`.
+- **Upload MIME type.** Uploads send the given MIME type as `Content-Type` instead of `application/binary`. Only an empty MIME type still sends `application/binary`.
+- **Base URL.** Requests go to `{scheme}://{subdomain}.{hostname}[:{port}]/api/v2/`, by default `https://{subdomain}.zendesk.com/api/v2/`. The port is part of the URL only when it differs from the scheme's (see `port` above).
 - **Response objects.** A field Zendesk did not send is `null` instead of an invented default: `UserResponse::$role` is no longer `end-user`, `$verified`, `$active` and `$suspended` are no longer `false`, `$restricted_agent` is no longer `true`, and `RequestResponse::$is_public` is no longer `false`. `UserResponse::isActiveAgent()` treats a missing field as "no". Every response object has `raw()` with the whole payload.
 - **Exceptions.** Failures throw typed subclasses of `ZendeskException` (`ApiException` and its subclasses, `ConnectionException`, `UnexpectedResponseException`, `ConfigurationException`) instead of a `ZendeskException` wrapping the upstream exception. `catch (ZendeskException $e)` still catches everything. Messages have a new format: `Zendesk operation [find ticket] failed: GET https://acme.zendesk.com/api/v2/tickets/42.json returned 404 Not Found (RecordNotFound) [request abc123]: {...}`. If you match on message text, match on the exception class, `status()` or `errorCode()` instead.
 - **Retries.** Reads (`GET`, `HEAD`) are retried after a connection failure or a 408, 429 or 5xx response, with at most 3 attempts in all, honouring `Retry-After` up to `ZENDESK_MAX_RETRY_WAIT`. They are no longer retried after a 419. Writes are never retried. A rejected `client_credentials` token is replaced once after a 401 and the request is sent again (README: [Retries](README.md#retries)).
