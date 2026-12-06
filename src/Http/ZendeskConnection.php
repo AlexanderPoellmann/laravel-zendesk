@@ -147,6 +147,30 @@ class ZendeskConnection
     }
 
     /**
+     * What print_r() and var_dump() show: the API token redacted, the container and the config
+     * repository left out. The token provider shows its own redacted __debugInfo(). Symfony's
+     * dump() lists the real properties as well, so it is not covered.
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'origin' => $this->origin,
+            'subdomain' => $this->subdomain,
+            'timeout' => $this->timeout,
+            'connectTimeout' => $this->connectTimeout,
+            'authMethod' => $this->authMethod,
+            'tokenProvider' => $this->tokenProvider,
+            'maxRetryWait' => $this->maxRetryWait,
+            'basicCredentials' => $this->basicCredentials === null ? null : [
+                'username' => $this->basicCredentials['username'],
+                'token' => '[redacted]',
+            ],
+        ];
+    }
+
+    /**
      * Let every deprecation of the package trigger again, the api_token one included
      * (Deprecations::flushState()).
      *

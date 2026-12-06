@@ -12,7 +12,6 @@ use AlexanderPoellmann\LaravelZendesk\Exceptions\UnprocessableException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
 use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
-use Illuminate\Http\Client\ConnectionException as HttpConnectionException;
 use Illuminate\Support\Facades\Http;
 
 beforeEach(function (): void {
@@ -231,7 +230,7 @@ it('prints the JSON request body of a connection failure', function (): void {
 
     expect($exception)->toBeInstanceOf(ConnectionException::class)
         ->and($exception->getMessage())->toBe('Zendesk operation [create ticket] failed: POST https://example.zendesk.com/api/v2/tickets.json?async=true got no response: cURL error 28: Operation timed out after 30001 milliseconds with 0 bytes received Request body: {"ticket":{"subject":"Printer on fire","comment":{"body":"Help/now"}}}')
-        ->and($exception->getPrevious())->toBeInstanceOf(HttpConnectionException::class)
+        ->and($exception->getPrevious())->toBeNull()
         ->and($exception->context())->toBe([
             'operation' => 'create ticket',
             'method' => 'POST',

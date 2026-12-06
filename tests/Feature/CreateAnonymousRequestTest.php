@@ -5,6 +5,7 @@ use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
 use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use AlexanderPoellmann\LaravelZendesk\Facades\Zendesk;
+use Illuminate\Support\Facades\Http;
 
 it('preserves additional comment attributes on anonymous requests', function (): void {
     $this->fakeZendesk([['request' => ['id' => 99]]]);
@@ -113,4 +114,28 @@ it('reports a response without a request object with its body', function (): voi
         ->and($exception->operation())->toBe('create anonymous request')
         ->and($exception->getMessage())->toContain('without [request]')
         ->and($exception->responseBody())->toBe('{"suspended_ticket":{"id":7}}');
+});
+
+it('rejects a ticket form ID below 1', function (int $id): void {
+    expect(fn () => new AnonymousRequestData(
+        new AnonymousRequesterData('John', 'Doe', 'john@example.com'), null, 'Help', 'Body', ticketFormId: $id,
+    ))->toThrow(InvalidArgumentException::class, "The Zendesk request field [ticketFormId] must be a positive ID, [{$id}] given.");
+})->with([0, -1]);
+
+it('rejects a ticket form ID below 1 in the deprecated createAnonymousRequest()', function (): void {
+    Http::fake();
+
+    $exception = $this->thrownBy(fn () => captureZendeskDeprecations(
+        fn () => zendesk()->createAnonymousRequest('John', 'Doe', 'john@example.com', null, 'Help', 'Body', ticketFormId: 0),
+    ));
+
+    expect($exception)->toBeInstanceOf(InvalidArgumentException::class)
+        ->and($exception->getMessage())->toBe('The Zendesk request field [ticketFormId] must be a positive ID, [0] given.');
+    Http::assertNothingSent();
+});
+
+it('sends a positive ticket form ID', function (): void {
+    expect((new AnonymousRequestData(
+        new AnonymousRequesterData('John', 'Doe', 'john@example.com'), null, 'Help', 'Body', ticketFormId: 1,
+    ))->toPayload()['ticket_form_id'])->toBe(1);
 });

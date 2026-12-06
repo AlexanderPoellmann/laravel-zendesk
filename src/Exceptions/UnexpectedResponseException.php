@@ -26,9 +26,9 @@ class UnexpectedResponseException extends ZendeskException
         string $operation,
         string $method,
         string $url,
-        Response $response,
+        #[\SensitiveParameter] Response $response,
         string $problem,
-        array $redact = [],
+        #[\SensitiveParameter] array $redact = [],
         ?Throwable $previous = null,
     ): static {
         $body = $response->body();
@@ -48,24 +48,40 @@ class UnexpectedResponseException extends ZendeskException
     /**
      * @param  list<string>  $redact
      */
-    public static function missingKey(string $operation, string $method, string $url, Response $response, string $key, array $redact = []): static
-    {
+    public static function missingKey(
+        string $operation,
+        string $method,
+        string $url,
+        #[\SensitiveParameter] Response $response,
+        string $key,
+        #[\SensitiveParameter] array $redact = [],
+    ): static {
         return static::fromResponse($operation, $method, $url, $response, "without [{$key}]", $redact);
     }
 
     /**
      * @param  list<string>  $redact
      */
-    public static function notJsonObject(string $operation, string $method, string $url, Response $response, array $redact = []): static
-    {
+    public static function notJsonObject(
+        string $operation,
+        string $method,
+        string $url,
+        #[\SensitiveParameter] Response $response,
+        #[\SensitiveParameter] array $redact = [],
+    ): static {
         return static::fromResponse($operation, $method, $url, $response, 'that is not a JSON object', $redact);
     }
 
     /**
      * A token endpoint response without a usable access token: never with its body, which may hold a token.
      */
-    public static function tokenResponseWithout(string $operation, string $method, string $url, Response $response, string $key): static
-    {
+    public static function tokenResponseWithout(
+        string $operation,
+        string $method,
+        string $url,
+        #[\SensitiveParameter] Response $response,
+        string $key,
+    ): static {
         $requestId = ErrorMapper::requestId($response);
         $exception = new static(self::headline($operation, $method, $url, $response, $requestId)." without [{$key}]", $response->status());
         $exception->forRequest($operation, $method, $url);

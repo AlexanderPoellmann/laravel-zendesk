@@ -76,7 +76,6 @@ class RequestRunner
         while (true) {
             $request = $authenticated ? $this->connection->authenticated() : $this->connection->anonymous();
             [$bearer, $redact] = self::credentials($request);
-            $previous = null;
 
             try {
                 $response = self::dispatch($request, $method, $url, $options);
@@ -89,9 +88,9 @@ class RequestRunner
 
                 throw ErrorMapper::connectionFailure($operation, $method, $url, $exception, self::printedRequestBody($options, $redact), $redact);
             } catch (HttpRequestException $exception) {
-                // Only when a transport error carried a response.
+                // Only when a transport error carried a response. The response is used, the exception
+                // dropped: its trace holds the request with the credentials.
                 $response = $exception->response;
-                $previous = $exception;
             }
 
             if ($response->successful()) {
@@ -113,7 +112,7 @@ class RequestRunner
                 continue;
             }
 
-            throw ErrorMapper::response($operation, $method, $url, $response, $redact, $previous);
+            throw ErrorMapper::response($operation, $method, $url, $response, $redact);
         }
     }
 
@@ -124,7 +123,7 @@ class RequestRunner
      *
      * @throws UnexpectedResponseException The body is not a JSON object, or the key is missing or not an object or list.
      */
-    public function requireKey(Response $response, string $key, string $operation): array
+    public function requireKey(#[\SensitiveParameter] Response $response, string $key, string $operation): array
     {
         ['method' => $method, 'url' => $url, 'redact' => $redact] = $this->describe($response);
         $body = $response->body();
@@ -152,7 +151,7 @@ class RequestRunner
      *
      * @param  string  $problem  What is wrong with the body, such as "with [meta.has_more] but without [meta.after_cursor]".
      */
-    public function unexpected(Response $response, string $operation, string $problem): UnexpectedResponseException
+    public function unexpected(#[\SensitiveParameter] Response $response, string $operation, string $problem): UnexpectedResponseException
     {
         ['method' => $method, 'url' => $url, 'redact' => $redact] = $this->describe($response);
 
@@ -173,7 +172,7 @@ class RequestRunner
      *
      * @throws UnexpectedResponseException
      */
-    public function toData(Response $response, string $operation, Closure $build): mixed
+    public function toData(#[\SensitiveParameter] Response $response, string $operation, Closure $build): mixed
     {
         try {
             return $build();
@@ -208,7 +207,7 @@ class RequestRunner
     /**
      * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string}  $options
      */
-    private static function dispatch(PendingRequest $request, string $method, string $url, array $options): Response
+    private static function dispatch(#[\SensitiveParameter] PendingRequest $request, string $method, string $url, array $options): Response
     {
         if (array_key_exists('body', $options)) {
             return $request->withBody($options['body'], $options['content_type'] ?? '')->send($method, $url);
@@ -220,7 +219,7 @@ class RequestRunner
     /**
      * Whether a new token was obtained after a 401: only providers that can refresh return one.
      */
-    private function refreshToken(?string $rejected): bool
+    private function refreshToken(#[\SensitiveParameter] ?string $rejected): bool
     {
         $provider = $rejected === null ? null : $this->connection->tokenProvider();
 
@@ -238,7 +237,7 @@ class RequestRunner
      *
      * @return array{0: string|null, 1: list<string>}
      */
-    private static function credentials(PendingRequest $request): array
+    private static function credentials(#[\SensitiveParameter] PendingRequest $request): array
     {
         $options = $request->getOptions();
         $authorization = $options['headers']['Authorization'] ?? null;
@@ -268,7 +267,7 @@ class RequestRunner
      * @param  array{json?: array<array-key, mixed>, body?: string, content_type?: string}  $options
      * @param  list<string>  $redact
      */
-    private static function printedRequestBody(array $options, array $redact): ?string
+    private static function printedRequestBody(array $options, #[\SensitiveParameter] array $redact): ?string
     {
         if (array_key_exists('body', $options)) {
             return ErrorMapper::body($options['body'], $options['content_type'] ?? null, $redact);

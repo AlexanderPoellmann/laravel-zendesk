@@ -304,3 +304,65 @@ it('prevents stray requests in tests', function (): void {
     expect(fn () => app(ZendeskConnection::class)->anonymous()->get('tickets.json'))
         ->toThrow(StrayRequestException::class);
 });
+
+/**
+ * What print_r() and var_dump() print for the value; both use __debugInfo().
+ *
+ * @return list<string>
+ */
+function zendeskDebugOutput(mixed $value): array
+{
+    ob_start();
+    var_dump($value);
+
+    return [print_r($value, true), (string) ob_get_clean()];
+}
+
+it('redacts the API token and leaves out the config when dumped', function (): void {
+    config()->set('laravel-zendesk.auth', 'api_token');
+    config()->set('laravel-zendesk.username', 'agent@example.com');
+    config()->set('laravel-zendesk.token', 'api-token-value');
+    $connection = app(ZendeskConnection::class);
+    captureZendeskDeprecations(fn () => $connection->authenticated());
+
+    expect($connection->__debugInfo())->toBe([
+        'origin' => 'https://example.zendesk.com',
+        'subdomain' => 'example',
+        'timeout' => 30.0,
+        'connectTimeout' => 5.0,
+        'authMethod' => AuthMethod::ApiToken,
+        'tokenProvider' => null,
+        'maxRetryWait' => null,
+        'basicCredentials' => ['username' => 'agent@example.com', 'token' => '[redacted]'],
+    ]);
+
+    foreach (zendeskDebugOutput($connection) as $printed) {
+        expect($printed)->not->toContain('api-token-value')
+            ->and($printed)->not->toContain('client-secret-value')
+            ->and($printed)->not->toContain('Repository')
+            ->and($printed)->not->toContain('Container')
+            ->and($printed)->toContain('[redacted]');
+    }
+});
+
+it('shows the redacted token provider when dumped', function (string $auth, array $config, string $secret, string $provider): void {
+    config()->set('laravel-zendesk.auth', $auth);
+
+    foreach ($config as $key => $value) {
+        config()->set("laravel-zendesk.{$key}", $value);
+    }
+
+    $connection = app(ZendeskConnection::class);
+    $connection->tokenProvider();
+
+    expect($connection->__debugInfo()['tokenProvider'])->toBeInstanceOf($provider)
+        ->and($connection->__debugInfo()['basicCredentials'])->toBeNull();
+
+    foreach (zendeskDebugOutput($connection) as $printed) {
+        expect($printed)->not->toContain($secret)
+            ->and($printed)->toContain('[redacted]');
+    }
+})->with([
+    'client_credentials' => ['client_credentials', [], 'client-secret-value', ClientCredentialsTokenProvider::class],
+    'fixed token' => ['token', ['token' => 'fixed-token-value'], 'fixed-token-value', StaticTokenProvider::class],
+]);

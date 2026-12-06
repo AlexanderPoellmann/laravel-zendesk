@@ -78,8 +78,8 @@ final class ErrorMapper
         string $operation,
         string $method,
         string $url,
-        Response $response,
-        array $redact = [],
+        #[\SensitiveParameter] Response $response,
+        #[\SensitiveParameter] array $redact = [],
         ?Throwable $previous = null,
     ): ApiException {
         $class = self::classFor($response->status());
@@ -95,7 +95,7 @@ final class ErrorMapper
         string $operation,
         string $method,
         string $url,
-        Response $response,
+        #[\SensitiveParameter] Response $response,
         #[\SensitiveParameter] string $clientSecret,
     ): ApiException {
         $class = self::tokenClassFor($response->status());
@@ -113,16 +113,20 @@ final class ErrorMapper
     }
 
     /**
-     * @param  string|null  $requestBody  The request body as printed, see requestBody().
+     * A connection failure on the API: no chained exception, because the HTTP client exception's
+     * trace holds the request options with the credentials. The cURL error number and the
+     * sanitised transport message are kept.
+     *
+     * @param  string|null  $requestBody  The request body as printed, see RequestRunner::printedRequestBody().
      * @param  list<string>  $redact  Credentials sent with the request, never printed.
      */
     public static function connectionFailure(
         string $operation,
         string $method,
         string $url,
-        HttpConnectionException $exception,
+        #[\SensitiveParameter] HttpConnectionException $exception,
         ?string $requestBody,
-        array $redact = [],
+        #[\SensitiveParameter] array $redact = [],
     ): ConnectionException {
         return ConnectionException::fromTransportFailure(
             $operation,
@@ -131,7 +135,6 @@ final class ErrorMapper
             self::text($exception->getMessage(), $redact, 1000) ?? 'unknown transport error',
             self::curlError($exception),
             $requestBody === null ? null : self::redact($requestBody, $redact),
-            $exception,
         );
     }
 
@@ -142,7 +145,7 @@ final class ErrorMapper
         string $operation,
         string $method,
         string $url,
-        HttpConnectionException $exception,
+        #[\SensitiveParameter] HttpConnectionException $exception,
         #[\SensitiveParameter] string $clientSecret,
     ): ConnectionException {
         return ConnectionException::fromTransportFailure(
@@ -158,7 +161,7 @@ final class ErrorMapper
     /**
      * The cURL error number of a connection failure, from the Guzzle handler context.
      */
-    public static function curlError(Throwable $exception): ?int
+    public static function curlError(#[\SensitiveParameter] Throwable $exception): ?int
     {
         for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
             if ($current instanceof GuzzleConnectException) {
@@ -180,7 +183,7 @@ final class ErrorMapper
      *
      * @param  list<string>  $redact
      */
-    public static function errorCode(mixed $json, array $redact = []): ?string
+    public static function errorCode(mixed $json, #[\SensitiveParameter] array $redact = []): ?string
     {
         if (! is_array($json)) {
             return null;
@@ -229,7 +232,7 @@ final class ErrorMapper
     /**
      * @param  list<string>  $redact
      */
-    public static function requestId(Response $response, array $redact = []): ?string
+    public static function requestId(Response $response, #[\SensitiveParameter] array $redact = []): ?string
     {
         return self::text($response->header('X-Zendesk-Request-Id'), $redact);
     }
@@ -271,7 +274,7 @@ final class ErrorMapper
      *
      * @param  list<string>  $redact
      */
-    public static function body(string $body, ?string $contentType, array $redact = []): string
+    public static function body(#[\SensitiveParameter] string $body, ?string $contentType, #[\SensitiveParameter] array $redact = []): string
     {
         $length = strlen($body);
 
@@ -297,7 +300,7 @@ final class ErrorMapper
      *
      * @param  list<string>  $redact
      */
-    public static function redact(string $text, array $redact): string
+    public static function redact(#[\SensitiveParameter] string $text, #[\SensitiveParameter] array $redact): string
     {
         $redact = array_values(array_filter($redact, static fn (string $value): bool => $value !== ''));
 
@@ -312,7 +315,7 @@ final class ErrorMapper
      *
      * @param  list<string>  $redact
      */
-    public static function text(mixed $value, array $redact = [], int $limit = self::MAX_TEXT_LENGTH): ?string
+    public static function text(#[\SensitiveParameter] mixed $value, #[\SensitiveParameter] array $redact = [], int $limit = self::MAX_TEXT_LENGTH): ?string
     {
         if (! is_string($value)) {
             return null;

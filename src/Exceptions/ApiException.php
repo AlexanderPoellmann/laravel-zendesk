@@ -35,8 +35,8 @@ class ApiException extends ZendeskException
         string $operation,
         string $method,
         string $url,
-        Response $response,
-        array $redact = [],
+        #[\SensitiveParameter] Response $response,
+        #[\SensitiveParameter] array $redact = [],
         ?Throwable $previous = null,
     ): static {
         $body = $response->body();
@@ -69,8 +69,8 @@ class ApiException extends ZendeskException
         string $operation,
         string $method,
         string $url,
-        Response $response,
-        array $redact,
+        #[\SensitiveParameter] Response $response,
+        #[\SensitiveParameter] array $redact,
         ?string $error,
         ?string $description,
     ): static {

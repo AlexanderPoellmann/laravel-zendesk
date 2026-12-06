@@ -1,0 +1,221 @@
+<?php
+
+/*
+ * Run by CredentialsInTracesTest in a fresh PHP process with zend.exception_ignore_args=0, so
+ * every exception records its frame arguments. Each scenario boots a new application, sends
+ * requests through Laravel's real HTTP client stack to a Guzzle MockHandler (which reports
+ * transfer stats like the cURL handler, so responses carry their request), and prints, as
+ * JSON, which credential strings appear in the exception chain.
+ *
+ * Usage: php -d zend.exception_ignore_args=0 credentials-in-traces.php <path to vendor/autoload.php>
+ */
+
+use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
+use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Support\Sleep;
+use Orchestra\Testbench\Foundation\Application;
+use Psr\Http\Message\RequestInterface;
+use Spatie\LaravelData\LaravelDataServiceProvider;
+
+require $argv[1];
+
+const CLIENT_SECRET = 'cs-9f2Kq7XwLm4Rt8Vb';
+const ACCESS_TOKEN_1 = 'at1-H3nP6sYc2Dq9Lf';
+const ACCESS_TOKEN_2 = 'at2-Z8mW4tGr7Bk1Ns';
+const API_TOKEN = 'api-T5vQ2xJh9Pe3Cw';
+const USERNAME = 'agent@example.com';
+
+/** Sends every request of the application to one MockHandler. */
+final class MockedFactory extends Factory
+{
+    public function __construct(private readonly MockHandler $handler)
+    {
+        parent::__construct();
+    }
+
+    public function createPendingRequest(): PendingRequest
+    {
+        return parent::createPendingRequest()->setHandler($this->handler);
+    }
+}
+
+/** A JSON response from the queue. */
+function json(int $status, array $body): Response
+{
+    return new Response($status, ['Content-Type' => 'application/json'], json_encode($body, JSON_THROW_ON_ERROR));
+}
+
+/** A token endpoint response with a new access token. */
+function token(string $token): Response
+{
+    return json(200, ['access_token' => $token, 'token_type' => 'bearer', 'scope' => 'read write']);
+}
+
+/** A connection failure created inside the handler stack, as the cURL handler does. */
+function connectionFailure(int $errno): Closure
+{
+    return static fn (RequestInterface $request, array $options): ConnectException => new ConnectException(
+        "cURL error {$errno}: Failed to connect",
+        $request,
+        null,
+        ['errno' => $errno],
+    );
+}
+
+/** A transport error that carried a response, created inside the handler stack. */
+function transportErrorWithResponse(int $status): Closure
+{
+    return static fn (RequestInterface $request, array $options): RequestException => new RequestException(
+        'cURL error 18: transfer closed with outstanding read data remaining',
+        $request,
+        json($status, ['error' => 'Partial']),
+        null,
+        ['errno' => 18],
+    );
+}
+
+/**
+ * The config and the queued responses of a scenario. Kept out of scenario()'s arguments, which
+ * the trace records.
+ *
+ * @return array{0: array<string, mixed>, 1: list<Response|Closure>}
+ */
+function setup(string $scenario): array
+{
+    $clientCredentials = ['auth' => 'client_credentials', 'client_id' => 'client-id', 'client_secret' => CLIENT_SECRET];
+    $apiToken = ['auth' => 'api_token', 'username' => USERNAME, 'token' => API_TOKEN];
+
+    return match ($scenario) {
+        'token endpoint 401' => [$clientCredentials, [
+            json(401, ['error' => 'invalid_client', 'error_description' => 'Client authentication failed']),
+        ]],
+        'token endpoint connection failure' => [$clientCredentials, [
+            connectionFailure(6), connectionFailure(6), connectionFailure(6),
+        ]],
+        'API 401 with refresh' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(401, ['error' => 'Unauthorized']), token(ACCESS_TOKEN_2), json(401, ['error' => 'Unauthorized']),
+        ]],
+        'failing token refresh' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(401, ['error' => 'Unauthorized']), json(401, ['error' => 'invalid_client']),
+        ]],
+        'API 403 with an access token' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(403, ['error' => ['title' => 'Forbidden', 'message' => 'No access']]),
+        ]],
+        'API 403 with an API token' => [$apiToken, [
+            json(403, ['error' => ['title' => 'Forbidden', 'message' => 'No access']]),
+        ]],
+        'API connection failure with an access token' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), connectionFailure(28),
+        ]],
+        'API connection failure with an API token' => [$apiToken, [
+            connectionFailure(7),
+        ]],
+        'API transport error with a response' => [$apiToken, [
+            transportErrorWithResponse(500),
+        ]],
+        'API 2xx without the expected body' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(201, ['unexpected' => true]),
+        ]],
+    };
+}
+
+/**
+ * @return array{class: string, message: string, args_recorded: bool, leaks: list<string>, unused_responses: int}
+ */
+function scenario(string $scenario): array
+{
+    [$config, $queue] = setup($scenario);
+    $handler = new MockHandler($queue);
+    unset($queue);
+
+    $app = Application::create(options: [
+        'extra' => ['providers' => [LaravelDataServiceProvider::class, ZendeskServiceProvider::class], 'dont-discover' => ['*']],
+    ]);
+    $app['config']->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
+    $app['config']->set('cache.default', 'array');
+    $app['config']->set('laravel-zendesk', ['subdomain' => 'example'] + $config);
+    $app->instance(Factory::class, new MockedFactory($handler));
+    unset($config);
+
+    $exception = null;
+    set_error_handler(static fn (): bool => true, E_USER_DEPRECATED);
+
+    try {
+        zendesk()->tickets()->create(new TicketData('Printer on fire', 'Help'));
+    } catch (Throwable $caught) {
+        $exception = $caught;
+    } finally {
+        restore_error_handler();
+        $app->flush();
+    }
+
+    if ($exception === null) {
+        return ['class' => 'none', 'message' => '', 'args_recorded' => false, 'leaks' => [], 'unused_responses' => $handler->count()];
+    }
+
+    $printed = '';
+    $argsRecorded = false;
+
+    for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
+        $printed .= print_r($current, true)
+            .print_r($current->getTrace(), true)
+            .$current->getTraceAsString()
+            .$current;
+
+        foreach ($current->getTrace() as $frame) {
+            $argsRecorded = $argsRecorded || ($frame['args'] ?? []) !== [];
+        }
+    }
+
+    $secrets = [
+        'client secret' => CLIENT_SECRET,
+        'access token 1' => ACCESS_TOKEN_1,
+        'access token 2' => ACCESS_TOKEN_2,
+        'API token' => API_TOKEN,
+        'Basic credentials' => base64_encode(USERNAME.'/token:'.API_TOKEN),
+    ];
+
+    $leaks = [];
+
+    foreach ($secrets as $name => $secret) {
+        // getTraceAsString() cuts string arguments to 15 characters, so look for a prefix as well.
+        if (str_contains($printed, $secret) || str_contains($printed, substr($secret, 0, 12))) {
+            $leaks[] = $name;
+        }
+    }
+
+    return [
+        'class' => $exception::class,
+        'message' => $exception->getMessage(),
+        'args_recorded' => $argsRecorded,
+        'leaks' => $leaks,
+        'unused_responses' => $handler->count(),
+    ];
+}
+
+Sleep::fake();
+
+$results = [];
+
+foreach ([
+    'token endpoint 401',
+    'token endpoint connection failure',
+    'API 401 with refresh',
+    'failing token refresh',
+    'API 403 with an access token',
+    'API 403 with an API token',
+    'API connection failure with an access token',
+    'API connection failure with an API token',
+    'API transport error with a response',
+    'API 2xx without the expected body',
+] as $name) {
+    $results[$name] = scenario($name);
+}
+
+echo json_encode(['ignore_args' => ini_get('zend.exception_ignore_args'), 'results' => $results], JSON_THROW_ON_ERROR);

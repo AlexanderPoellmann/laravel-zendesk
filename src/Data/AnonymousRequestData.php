@@ -3,6 +3,7 @@
 namespace AlexanderPoellmann\LaravelZendesk\Data;
 
 use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
+use InvalidArgumentException;
 
 /**
  * @see https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/#json-format
@@ -13,6 +14,8 @@ class AnonymousRequestData
      * @param  array<int, string>  $uploads
      * @param  array<int, array{id: int, value: mixed}>  $customFields
      * @param  array<string, mixed>  $additionalAttributes
+     *
+     * @throws InvalidArgumentException with a $ticketFormId below 1.
      */
     public function __construct(
         public AnonymousRequesterData $requester,
@@ -25,7 +28,11 @@ class AnonymousRequestData
         public ?int $ticketFormId = null,
         public ?string $type = null,
         public array $additionalAttributes = [],
-    ) {}
+    ) {
+        if ($ticketFormId !== null && $ticketFormId < 1) {
+            throw new InvalidArgumentException("The Zendesk request field [ticketFormId] must be a positive ID, [{$ticketFormId}] given.");
+        }
+    }
 
     /**
      * A null priority, a null or empty recipient and a null or empty type are left out; a
