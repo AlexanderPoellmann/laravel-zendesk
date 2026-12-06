@@ -8,6 +8,60 @@ use Throwable;
 /** @phpstan-consistent-constructor */
 class ZendeskException extends RuntimeException
 {
+    /** The package operation that failed, such as "find ticket". */
+    protected ?string $operation = null;
+
+    /** The HTTP method of the failed request. */
+    protected ?string $requestMethod = null;
+
+    /** The full URL of the failed request, query string included. */
+    protected ?string $requestUrl = null;
+
+    /**
+     * The package operation that failed, if the exception belongs to one.
+     */
+    public function operation(): ?string
+    {
+        return $this->operation;
+    }
+
+    /**
+     * Structured details for log entries; Laravel adds them automatically. Null values are left out.
+     *
+     * @return array<string, string|int>
+     */
+    public function context(): array
+    {
+        return array_filter(
+            ['operation' => $this->operation, 'method' => $this->requestMethod, 'url' => $this->requestUrl] + $this->additionalContext(),
+            static fn (string|int|null $value): bool => $value !== null,
+        );
+    }
+
+    /**
+     * Set the operation and request this exception belongs to.
+     *
+     * @return $this
+     */
+    protected function forRequest(string $operation, string $method, string $url): static
+    {
+        $this->operation = $operation;
+        $this->requestMethod = strtoupper($method);
+        $this->requestUrl = $url;
+
+        return $this;
+    }
+
+    /**
+     * Further context() entries of a subclass, in order; null values are left out.
+     *
+     * @return array<string, string|int|null>
+     */
+    protected function additionalContext(): array
+    {
+        return [];
+    }
+
     public static function authenticationFailed(?Throwable $previous = null): static
     {
         return new static('Zendesk authentication failed.', previous: $previous);

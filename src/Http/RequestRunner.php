@@ -1,0 +1,303 @@
+<?php
+
+namespace AlexanderPoellmann\LaravelZendesk\Http;
+
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ApiException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use Closure;
+use Illuminate\Http\Client\ConnectionException as HttpConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException as HttpRequestException;
+use Illuminate\Http\Client\Response;
+use InvalidArgumentException;
+use WeakMap;
+
+/**
+ * Sends every Zendesk API request: builds it from ZendeskConnection, retries reads, refreshes
+ * a rejected OAuth token once, and turns every failure into one of the package's exceptions.
+ *
+ * Retries: GET and HEAD only, at most RetryPolicy::MAX_ATTEMPTS attempts, after a connection
+ * failure, 408, 429 or 5xx. Writes are sent once: after a lost response Zendesk may already
+ * have processed them.
+ *
+ * 401 refresh: for every method, because Zendesk processed nothing. The token provider forgets
+ * its token, and the request is resent once if the new token differs from the rejected one.
+ */
+class RequestRunner
+{
+    private const array READ_METHODS = ['GET', 'HEAD'];
+
+    private const array OPTIONS = ['query', 'json', 'body', 'content_type'];
+
+    private bool $retriesEnabled = true;
+
+    private ?RetryPolicy $retries = null;
+
+    /** @var WeakMap<Response, array{method: string, url: string, redact: list<string>}> */
+    private WeakMap $sent;
+
+    public function __construct(private readonly ZendeskConnection $connection)
+    {
+        $this->sent = new WeakMap;
+    }
+
+    /**
+     * Send a request and return its 2xx response.
+     *
+     * Options: "query" for query parameters, "json" for a JSON body, or "body" with "content_type"
+     * for a raw body such as an upload. $authenticated false sends no credentials.
+     *
+     * @param  string  $operation  What the caller does, for messages and logs, such as "find ticket".
+     * @param  string  $path  A path relative to {origin}/api/v2/, such as "tickets/42.json".
+     * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string}  $options
+     *
+     * @throws ApiException A status outside 2xx, as the subclass for that status.
+     * @throws ConnectionException No response arrived.
+     * @throws ZendeskException The token request or the configuration failed.
+     */
+    public function send(string $operation, string $method, string $path, array $options = [], bool $authenticated = true): Response
+    {
+        $method = strtoupper($method);
+        self::validateOptions($options);
+        $url = $this->url($path, $options['query'] ?? []);
+        $retryable = $this->retriesEnabled && in_array($method, self::READ_METHODS, true);
+        $policy = $retryable ? $this->retryPolicy() : null;
+        $refreshed = false;
+        $attempt = 1;
+
+        while (true) {
+            $request = $authenticated ? $this->connection->authenticated() : $this->connection->anonymous();
+            [$bearer, $redact] = self::credentials($request);
+            $previous = null;
+
+            try {
+                $response = self::dispatch($request, $method, $url, $options);
+            } catch (HttpConnectionException $exception) {
+                if ($policy?->waitBeforeRetry($attempt, null) === true) {
+                    $attempt++;
+
+                    continue;
+                }
+
+                throw ErrorMapper::connectionFailure($operation, $method, $url, $exception, self::printedRequestBody($options, $redact), $redact);
+            } catch (HttpRequestException $exception) {
+                // Only when a transport error carried a response.
+                $response = $exception->response;
+                $previous = $exception;
+            }
+
+            if ($response->successful()) {
+                $this->sent[$response] = ['method' => $method, 'url' => $url, 'redact' => $redact];
+
+                return $response;
+            }
+
+            // The resend after a refresh is not a retry: it does not use up an attempt.
+            if ($response->status() === 401 && ! $refreshed && $this->refreshToken($bearer)) {
+                $refreshed = true;
+
+                continue;
+            }
+
+            if ($policy !== null && RetryPolicy::isRetryableStatus($response->status()) && $policy->waitBeforeRetry($attempt, $response)) {
+                $attempt++;
+
+                continue;
+            }
+
+            throw ErrorMapper::response($operation, $method, $url, $response, $redact, $previous);
+        }
+    }
+
+    /**
+     * A required top-level key of a JSON object response, such as "ticket" of {"ticket": {…}}.
+     *
+     * @return array<array-key, mixed>
+     *
+     * @throws UnexpectedResponseException The body is not a JSON object, or the key is missing or not an object or list.
+     */
+    public function requireKey(Response $response, string $key, string $operation): array
+    {
+        ['method' => $method, 'url' => $url, 'redact' => $redact] = $this->describe($response);
+        $body = $response->body();
+        $json = ErrorMapper::decode($body);
+
+        if (! is_array($json) || ! str_starts_with(ltrim($body), '{')) {
+            throw UnexpectedResponseException::notJsonObject($operation, $method, $url, $response, $redact);
+        }
+
+        $value = $json[$key] ?? null;
+
+        if ($value === null) {
+            throw UnexpectedResponseException::missingKey($operation, $method, $url, $response, $key, $redact);
+        }
+
+        if (! is_array($value)) {
+            throw UnexpectedResponseException::fromResponse($operation, $method, $url, $response, "with [{$key}] that is not a JSON object or array", $redact);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Run the callback with read retries off; they come back on when it returns or throws.
+     * Nested calls keep them off until the outer call ends. The 401 refresh still applies.
+     *
+     * @template TResult
+     *
+     * @param  Closure(static): TResult  $callback  Receives this runner.
+     * @return TResult
+     */
+    public function withoutRetries(Closure $callback): mixed
+    {
+        $previous = $this->retriesEnabled;
+        $this->retriesEnabled = false;
+
+        try {
+            return $callback($this);
+        } finally {
+            $this->retriesEnabled = $previous;
+        }
+    }
+
+    /**
+     * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string}  $options
+     */
+    private static function dispatch(PendingRequest $request, string $method, string $url, array $options): Response
+    {
+        if (array_key_exists('body', $options)) {
+            return $request->withBody($options['body'], $options['content_type'] ?? '')->send($method, $url);
+        }
+
+        return $request->send($method, $url, array_key_exists('json', $options) ? ['json' => $options['json']] : []);
+    }
+
+    /**
+     * Whether a new token was obtained after a 401: only providers that can refresh return one.
+     */
+    private function refreshToken(?string $rejected): bool
+    {
+        $provider = $rejected === null ? null : $this->connection->tokenProvider();
+
+        if ($provider === null) {
+            return false;
+        }
+
+        $provider->forget();
+
+        return $provider->token() !== $rejected;
+    }
+
+    /**
+     * The Bearer token sent, and every credential value to keep out of messages.
+     *
+     * @return array{0: string|null, 1: list<string>}
+     */
+    private static function credentials(PendingRequest $request): array
+    {
+        $options = $request->getOptions();
+        $authorization = $options['headers']['Authorization'] ?? null;
+        $bearer = null;
+        $redact = [];
+
+        if (is_string($authorization) && $authorization !== '') {
+            $redact[] = $authorization;
+
+            if (str_starts_with($authorization, 'Bearer ')) {
+                $bearer = substr($authorization, 7);
+                $redact[] = $bearer;
+            }
+        }
+
+        $basic = $options['auth'] ?? null;
+
+        if (is_array($basic) && is_string($basic[0] ?? null) && is_string($basic[1] ?? null)) {
+            $redact[] = $basic[1];
+            $redact[] = base64_encode($basic[0].':'.$basic[1]);
+        }
+
+        return [$bearer, $redact];
+    }
+
+    /**
+     * @param  array{json?: array<array-key, mixed>, body?: string, content_type?: string}  $options
+     * @param  list<string>  $redact
+     */
+    private static function printedRequestBody(array $options, array $redact): ?string
+    {
+        if (array_key_exists('body', $options)) {
+            return ErrorMapper::body($options['body'], $options['content_type'] ?? null, $redact);
+        }
+
+        if (! array_key_exists('json', $options)) {
+            return null;
+        }
+
+        $json = json_encode($options['json'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return $json === false ? '[unencodable JSON body]' : ErrorMapper::body($json, 'application/json', $redact);
+    }
+
+    /**
+     * @param  array<string, mixed>  $query
+     */
+    private function url(string $path, array $query): string
+    {
+        if (str_contains($path, '://') || str_starts_with($path, '//')) {
+            throw new InvalidArgumentException("The Zendesk API path [{$path}] must be relative to /api/v2/.");
+        }
+
+        $url = $this->connection->apiUrl($path);
+
+        if ($query === []) {
+            return $url;
+        }
+
+        return $url.(str_contains($url, '?') ? '&' : '?').http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * @return array{method: string, url: string, redact: list<string>}
+     */
+    private function describe(Response $response): array
+    {
+        if (isset($this->sent[$response])) {
+            return $this->sent[$response];
+        }
+
+        $request = $response->transferStats?->getRequest();
+
+        return [
+            'method' => $request?->getMethod() ?? 'UNKNOWN',
+            'url' => $request === null ? '[unknown URL]' : (string) $request->getUri(),
+            'redact' => [],
+        ];
+    }
+
+    private function retryPolicy(): RetryPolicy
+    {
+        return $this->retries ??= new RetryPolicy($this->connection->maxRetryWait());
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $options
+     */
+    private static function validateOptions(array $options): void
+    {
+        $unknown = array_diff(array_keys($options), self::OPTIONS);
+
+        if ($unknown !== []) {
+            throw new InvalidArgumentException('Unknown Zendesk request options ['.implode(', ', $unknown).']. Use '.implode(', ', self::OPTIONS).'.');
+        }
+
+        if (array_key_exists('json', $options) && array_key_exists('body', $options)) {
+            throw new InvalidArgumentException('A Zendesk request takes either a [json] or a raw [body], not both.');
+        }
+
+        if (array_key_exists('body', $options) !== array_key_exists('content_type', $options)) {
+            throw new InvalidArgumentException('A raw Zendesk request [body] needs a [content_type], and only a raw body takes one.');
+        }
+    }
+}

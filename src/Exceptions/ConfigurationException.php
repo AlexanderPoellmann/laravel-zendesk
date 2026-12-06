@@ -31,6 +31,11 @@ class ConfigurationException extends ZendeskException
         return new static("Invalid Zendesk token lifetime [{$value}] (laravel-zendesk.token_lifetime, ZENDESK_TOKEN_LIFETIME). Use whole seconds from {$min} to {$max}.");
     }
 
+    public static function invalidMaxRetryWait(string $value): static
+    {
+        return new static("Invalid Zendesk maximum retry wait [{$value}] (laravel-zendesk.max_retry_wait, ZENDESK_MAX_RETRY_WAIT). Use 0 or more whole seconds.");
+    }
+
     public static function invalidTokenProvider(string $class, ?Throwable $previous = null): static
     {
         return new static(

@@ -1,9 +1,14 @@
 <?php
 
 use AlexanderPoellmann\LaravelZendesk\Auth\ClientCredentialsTokenProvider;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\AuthenticationException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\RateLimitedException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ServerException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
+use AlexanderPoellmann\LaravelZendesk\Tests\TestCase;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
@@ -26,6 +31,7 @@ beforeEach(function (): void {
         'scope' => 'read write',
         'token_lifetime' => 1800,
     ]);
+    $this->waits = $this->fakeZendeskWaits();
 });
 
 /** Fake the token endpoint with one response per token request, and every API call with 200. */
@@ -286,57 +292,168 @@ it('forgets the cached token', function (): void {
         ->and(zendeskTokenRequests())->toBe(2);
 });
 
-it('reports token endpoint errors without the secret or a token', function (int $status, array $body, array $expected): void {
-    fakeZendeskTokens([$body, $status]);
+/** Assert that nothing in the exception shows the secret, a token or the request body. */
+function expectNoTokenSecrets(Throwable $exception): void
+{
+    $visible = $exception->getMessage().json_encode($exception->context());
+
+    if (method_exists($exception, 'responseBody')) {
+        expect($exception->responseBody())->toBe('');
+    }
+
+    foreach (['client-secret-value', 'leaked-token', 'grant_type', 'client_id'] as $secret) {
+        expect($visible)->not->toContain($secret);
+    }
+
+    expect($exception->getPrevious())->toBeNull();
+}
+
+it('rejects the client with an AuthenticationException without retrying', function (int $status, array $body, string $code, string $message): void {
+    fakeZendeskTokens([$body, $status], tokenResponse('access-1'));
     $provider = zendeskTokenProvider();
 
-    expect(fn () => $provider->token())->toThrow(function (ZendeskException $exception) use ($expected): void {
-        expect($exception)->not->toBeInstanceOf(ConfigurationException::class);
+    $exception = $this->thrownBy(fn () => $provider->token());
 
-        foreach ($expected as $fragment) {
-            expect($exception->getMessage())->toContain($fragment);
-        }
+    expect($exception)->toBeInstanceOf(AuthenticationException::class)
+        ->and($exception->errorCode())->toBe($code)
+        ->and($exception->status())->toBe($status)
+        ->and($exception->details())->toBe([])
+        ->and($exception->getMessage())->toBe($message)
+        ->and($exception->context())->toBe([
+            'operation' => 'fetch access token',
+            'method' => 'POST',
+            'url' => 'https://example.zendesk.com/oauth/tokens',
+            'status' => $status,
+            'error_code' => $code,
+        ])
+        ->and(zendeskTokenRequests())->toBe(1)
+        ->and($this->waits->getArrayCopy())->toBe([])
+        ->and(Cache::store('array')->has($provider->cacheKey()))->toBeFalse();
 
-        foreach (['client-secret-value', 'leaked-token', 'grant_type'] as $secret) {
-            expect($exception->getMessage())->not->toContain($secret);
-        }
-    });
-
-    expect(Cache::store('array')->has($provider->cacheKey()))->toBeFalse();
+    expectNoTokenSecrets($exception);
 })->with([
     '401 invalid_client' => [401, [
         'error' => 'invalid_client',
         'error_description' => 'Client authentication failed.',
-    ], ['Zendesk operation [fetch access token] failed with HTTP status 401: invalid_client (Client authentication failed.).']],
+    ], 'invalid_client', 'Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 401 Unauthorized (invalid_client): Client authentication failed.'],
     '400 invalid_scope' => [400, [
         'error' => 'invalid_scope',
         'error_description' => 'The requested scope is invalid.',
-    ], ['Zendesk operation [fetch access token] failed with HTTP status 400: invalid_scope (The requested scope is invalid.).']],
+    ], 'invalid_scope', 'Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 400 Bad Request (invalid_scope): The requested scope is invalid.'],
     'error echoing the secret' => [400, [
         'error' => 'invalid_request',
-        'error_description' => 'Unexpected client_secret client-secret-value',
+        'error_description' => "Unexpected client_secret\nclient-secret-value",
         'access_token' => 'leaked-token',
-    ], ['HTTP status 400: invalid_request (Unexpected client_secret [redacted]).']],
-    'no error fields' => [503, ['message' => 'leaked-token'], ['Zendesk operation [fetch access token] failed with HTTP status 503.']],
-    '200 without access_token' => [200, [
-        'token_type' => 'bearer',
-        'refresh_token' => 'leaked-token',
-    ], ['Zendesk operation [fetch access token] returned HTTP status 200 without [access_token].']],
+    ], 'invalid_request', 'Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 400 Bad Request (invalid_request): Unexpected client_secret [redacted]'],
 ]);
 
-it('reports a non-JSON error page by its status', function (): void {
-    Http::fake(['*/oauth/tokens' => Http::response('<html>Bad gateway</html>', 502)]);
+it('rejects the client without error fields', function (): void {
+    fakeZendeskTokens([['message' => 'leaked-token'], 403]);
 
-    expect(fn () => zendeskTokenProvider()->token())
-        ->toThrow(ZendeskException::class, 'Zendesk operation [fetch access token] failed with HTTP status 502.');
+    $exception = $this->thrownBy(fn () => zendeskTokenProvider()->token());
+
+    expect($exception)->toBeInstanceOf(AuthenticationException::class)
+        ->and($exception->errorCode())->toBeNull()
+        ->and($exception->getMessage())->toBe('Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 403 Forbidden');
+
+    expectNoTokenSecrets($exception);
 });
 
-it('wraps a connection failure on the token endpoint', function (): void {
-    Http::fake(['*/oauth/tokens' => Http::failedConnection('Connection refused')]);
+it('retries the token request after a retryable failure', function (int|string $failure): void {
+    $sequence = Http::sequence();
 
-    expect(fn () => zendeskTokenProvider()->token())
-        ->toThrow(ZendeskException::class, 'Zendesk operation [fetch access token] failed: Connection refused');
+    foreach ([1, 2] as $attempt) {
+        $failure === 'connection'
+            ? $sequence->pushResponse(TestCase::zendeskCurlFailure(28))
+            : $sequence->push(['message' => 'leaked-token'], $failure);
+    }
+
+    Http::fake(['*/oauth/tokens' => $sequence->push(tokenResponse('access-1')[0])]);
+
+    expect(zendeskTokenProvider()->token())->toBe('access-1')
+        ->and(zendeskTokenRequests())->toBe(3)
+        ->and($this->waits->getArrayCopy())->toHaveCount(2);
+})->with(['connection' => 'connection', '408' => 408, '429' => 429, '500' => 500, '503' => 503]);
+
+it('gives up on the token request after 3 attempts', function (int|string $failure, string $class, string $message): void {
+    $sequence = Http::sequence();
+
+    foreach (range(1, 4) as $attempt) {
+        $failure === 'connection'
+            ? $sequence->pushResponse(TestCase::zendeskCurlFailure(28, 'cURL error 28: Operation timed out sending client-secret-value'))
+            : $sequence->push('<html>leaked-token</html>', $failure, ['Content-Type' => 'text/html']);
+    }
+
+    Http::fake(['*/oauth/tokens' => $sequence]);
+
+    $exception = $this->thrownBy(fn () => zendeskTokenProvider()->token());
+
+    expect($exception::class)->toBe($class)
+        ->and($exception->getMessage())->toBe($message)
+        ->and(zendeskTokenRequests())->toBe(3);
+
+    expectNoTokenSecrets($exception);
+})->with([
+    'connection failure' => ['connection', ConnectionException::class, 'Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens got no response: cURL error 28: Operation timed out sending [redacted]'],
+    '429' => [429, RateLimitedException::class, 'Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 429 Too Many Requests'],
+    '502 error page' => [502, ServerException::class, 'Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 502 Bad Gateway'],
+]);
+
+it('reports whether a failed token request may have reached Zendesk', function (int $errno, bool $unknown): void {
+    Http::fake(['*/oauth/tokens' => TestCase::zendeskCurlFailure($errno)]);
+
+    $exception = $this->thrownBy(fn () => zendeskTokenProvider()->token());
+
+    expect($exception)->toBeInstanceOf(ConnectionException::class)
+        ->and($exception->outcomeUnknown())->toBe($unknown);
+})->with([[6, false], [7, false], [28, true]]);
+
+it('stops retrying the token request when Retry-After exceeds max_retry_wait', function (): void {
+    config()->set('laravel-zendesk.max_retry_wait', 5);
+    Http::fake(['*/oauth/tokens' => Http::sequence()
+        ->push([], 429, ['Retry-After' => '6', 'X-Zendesk-Request-Id' => 'req-1'])
+        ->push(tokenResponse('access-1')[0])]);
+
+    $exception = $this->thrownBy(fn () => zendeskTokenProvider()->token());
+
+    expect($exception)->toBeInstanceOf(RateLimitedException::class)
+        ->and($exception->retryAfter())->toBe(6)
+        ->and($exception->getMessage())->toBe('Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 429 Too Many Requests [request req-1]')
+        ->and($exception->context())->toBe([
+            'operation' => 'fetch access token',
+            'method' => 'POST',
+            'url' => 'https://example.zendesk.com/oauth/tokens',
+            'status' => 429,
+            'request_id' => 'req-1',
+            'retry_after' => 6,
+        ])
+        ->and(zendeskTokenRequests())->toBe(1)
+        ->and($this->waits->getArrayCopy())->toBe([]);
 });
+
+it('waits for Retry-After before retrying the token request', function (): void {
+    Http::fake(['*/oauth/tokens' => Http::sequence()->push([], 503, ['Retry-After' => '3'])->push(tokenResponse('access-1')[0])]);
+
+    expect(zendeskTokenProvider()->token())->toBe('access-1')
+        ->and($this->waits->getArrayCopy())->toBe([3000]);
+});
+
+it('reports a token response without an access token without its body', function (mixed $body): void {
+    Http::fake(['*/oauth/tokens' => Http::response($body)]);
+
+    $exception = $this->thrownBy(fn () => zendeskTokenProvider()->token());
+
+    expect($exception)->toBeInstanceOf(UnexpectedResponseException::class)
+        ->and($exception->getMessage())->toBe('Zendesk operation [fetch access token] failed: POST https://example.zendesk.com/oauth/tokens returned 200 OK without [access_token]')
+        ->and($exception->status())->toBe(200)
+        ->and(zendeskTokenRequests())->toBe(1);
+
+    expectNoTokenSecrets($exception);
+})->with([
+    'refresh token only' => [['token_type' => 'bearer', 'refresh_token' => 'leaked-token']],
+    'empty access token' => [['access_token' => '', 'refresh_token' => 'leaked-token']],
+    'not JSON' => ['access_token=leaked-token'],
+]);
 
 it('rejects a token lifetime outside the Zendesk range', function (int $lifetime): void {
     expect(fn () => new ClientCredentialsTokenProvider(

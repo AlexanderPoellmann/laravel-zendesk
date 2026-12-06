@@ -3,6 +3,7 @@
 namespace AlexanderPoellmann\LaravelZendesk;
 
 use AlexanderPoellmann\LaravelZendesk\Contracts\ZendeskClientFactory as ZendeskClientFactoryContract;
+use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use AlexanderPoellmann\LaravelZendesk\Support\ZendeskClientFactory;
 use Spatie\LaravelPackageTools\Package;
@@ -24,5 +25,7 @@ class ZendeskServiceProvider extends PackageServiceProvider
         $this->app->scoped(Zendesk::class);
 
         $this->app->scoped(ZendeskConnection::class);
+
+        $this->app->scoped(RequestRunner::class);
     }
 }

@@ -47,4 +47,7 @@ return [
     'port' => (int) env('ZENDESK_PORT', 443),
     'connect_timeout' => (float) env('ZENDESK_CONNECT_TIMEOUT', 5),
     'timeout' => (float) env('ZENDESK_TIMEOUT', 30),
+    // HTTP core: the longest Retry-After, in seconds, that a retried read or
+    // token request waits for. A longer one ends the retries at once.
+    'max_retry_wait' => env('ZENDESK_MAX_RETRY_WAIT', 10),
 ];

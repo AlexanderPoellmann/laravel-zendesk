@@ -32,6 +32,8 @@ class ZendeskConnection
 
     private const string DEFAULT_SCOPE = 'read write';
 
+    private const int DEFAULT_MAX_RETRY_WAIT = 10;
+
     private static bool $apiTokenDeprecationTriggered = false;
 
     /** scheme://subdomain.hostname[:port], without a trailing slash. */
@@ -46,6 +48,8 @@ class ZendeskConnection
     private ?AuthMethod $authMethod = null;
 
     private ?TokenProvider $tokenProvider = null;
+
+    private ?int $maxRetryWait = null;
 
     /** @var array{username: string, token: string}|null */
     private ?array $basicCredentials = null;
@@ -77,6 +81,38 @@ class ZendeskConnection
         }
 
         return $this->anonymous()->withToken($this->bearerTokenProvider()->token());
+    }
+
+    /**
+     * The full URL of an API path relative to {origin}/api/v2/, such as "tickets/42.json".
+     */
+    public function apiUrl(string $path): string
+    {
+        return $this->origin().'/api/v2/'.ltrim($path, '/');
+    }
+
+    /**
+     * The longest Retry-After, in seconds, that a retry waits for (laravel-zendesk.max_retry_wait).
+     */
+    public function maxRetryWait(): int
+    {
+        if ($this->maxRetryWait !== null) {
+            return $this->maxRetryWait;
+        }
+
+        $value = $this->config->get(self::CONFIG.'.max_retry_wait');
+
+        if ($value === null || $value === '') {
+            return $this->maxRetryWait = self::DEFAULT_MAX_RETRY_WAIT;
+        }
+
+        $wait = filter_var($value, FILTER_VALIDATE_INT);
+
+        if (! is_int($wait) || $wait < 0) {
+            throw ConfigurationException::invalidMaxRetryWait(is_scalar($value) ? (string) $value : get_debug_type($value));
+        }
+
+        return $this->maxRetryWait = $wait;
     }
 
     public function authMethod(): AuthMethod
@@ -182,6 +218,7 @@ class ZendeskConnection
             clientSecret: $clientSecret,
             scope: $scope,
             lifetime: $lifetime,
+            maxRetryWait: $this->maxRetryWait(),
         );
     }
 

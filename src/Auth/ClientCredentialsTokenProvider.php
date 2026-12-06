@@ -4,13 +4,16 @@ namespace AlexanderPoellmann\LaravelZendesk\Auth;
 
 use AlexanderPoellmann\LaravelZendesk\Contracts\TokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
-use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
+use AlexanderPoellmann\LaravelZendesk\Http\ErrorMapper;
+use AlexanderPoellmann\LaravelZendesk\Http\RetryPolicy;
 use Closure;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Encryption\StringEncrypter;
-use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\ConnectionException as HttpConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException as HttpRequestException;
 use Illuminate\Http\Client\Response;
 use SensitiveParameter;
 
@@ -19,6 +22,10 @@ use SensitiveParameter;
  *
  * Zendesk issues no refresh token for this grant, so an expired token is simply replaced
  * by a new one. Concurrent workers may each fetch a token; there is no lock.
+ *
+ * The token request is retried like a read (RetryPolicy). Its exceptions never carry a
+ * request or response body and chain no HTTP client exception: the request holds the
+ * client secret, and a response may hold a token.
  *
  * @see https://developer.zendesk.com/api-reference/ticketing/oauth/grant_type_tokens/
  */
@@ -33,8 +40,13 @@ class ClientCredentialsTokenProvider implements TokenProvider
 
     private const string OPERATION = 'fetch access token';
 
+    private const string METHOD = 'POST';
+
+    private readonly RetryPolicy $retries;
+
     /**
      * @param  Closure(): PendingRequest  $request  A new JSON request without credentials or base URL.
+     * @param  int  $maxRetryWait  The longest Retry-After, in seconds, a retry waits for.
      */
     public function __construct(
         private readonly Closure $request,
@@ -46,10 +58,13 @@ class ClientCredentialsTokenProvider implements TokenProvider
         #[SensitiveParameter] private readonly string $clientSecret,
         private readonly string $scope,
         private readonly int $lifetime,
+        int $maxRetryWait = 10,
     ) {
         if ($lifetime < self::MIN_LIFETIME || $lifetime > self::MAX_LIFETIME) {
             throw ConfigurationException::invalidTokenLifetime((string) $lifetime, self::MIN_LIFETIME, self::MAX_LIFETIME);
         }
+
+        $this->retries = new RetryPolicy($maxRetryWait);
     }
 
     public function token(): string
@@ -126,68 +141,57 @@ class ClientCredentialsTokenProvider implements TokenProvider
     /** @return array{0: string, 1: int|null} The token and the expires_in Zendesk returned, if any. */
     private function fetchToken(): array
     {
-        // Responses are decoded with flags 0 throughout, so an app-wide JSON_THROW_ON_ERROR
-        // default cannot turn an HTML error page into a JsonException.
-        try {
-            $response = ($this->request)()->post($this->tokenUrl, [
-                'grant_type' => 'client_credentials',
-                'client_id' => $this->clientId,
-                'client_secret' => $this->clientSecret,
-                'scope' => $this->scope,
-                'expires_in' => $this->lifetime,
-            ]);
-        } catch (ConnectionException $exception) {
-            throw ZendeskException::requestFailed(self::OPERATION, $exception);
+        $response = $this->sendTokenRequest();
+
+        // Decoded with flags 0, so an app-wide JSON_THROW_ON_ERROR default cannot turn
+        // an unexpected body into a JsonException.
+        $json = ErrorMapper::decode($response->body());
+        $token = is_array($json) ? ($json['access_token'] ?? null) : null;
+
+        if (! is_array($json) || ! is_string($token) || $token === '') {
+            throw UnexpectedResponseException::tokenResponseWithout(self::OPERATION, self::METHOD, $this->tokenUrl, $response, 'access_token');
         }
 
-        if (! $response->successful()) {
-            throw new ZendeskException($this->failureMessage($response));
-        }
-
-        $token = $response->json('access_token', flags: 0);
-
-        if (! is_string($token) || $token === '') {
-            throw new ZendeskException(sprintf(
-                'Zendesk operation [%s] returned HTTP status %d without [access_token].',
-                self::OPERATION,
-                $response->status(),
-            ));
-        }
-
-        $expiresIn = $response->json('expires_in', flags: 0);
+        $expiresIn = $json['expires_in'] ?? null;
 
         return [$token, is_int($expiresIn) || (is_string($expiresIn) && ctype_digit($expiresIn)) ? (int) $expiresIn : null];
     }
 
-    /** Status and Zendesk's error fields only: never the request body, the secret or a token. */
-    private function failureMessage(Response $response): string
+    /**
+     * Send the token request and return its 2xx response: retried after a connection failure,
+     * 408, 429 or 5xx, never after another 4xx.
+     */
+    private function sendTokenRequest(): Response
     {
-        $message = sprintf('Zendesk operation [%s] failed with HTTP status %d', self::OPERATION, $response->status());
-        $error = $this->errorField($response, 'error');
-        $description = $this->errorField($response, 'error_description');
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                $response = ($this->request)()->send(self::METHOD, $this->tokenUrl, ['json' => [
+                    'grant_type' => 'client_credentials',
+                    'client_id' => $this->clientId,
+                    'client_secret' => $this->clientSecret,
+                    'scope' => $this->scope,
+                    'expires_in' => $this->lifetime,
+                ]]);
+            } catch (HttpConnectionException $exception) {
+                if ($this->retries->waitBeforeRetry($attempt, null)) {
+                    continue;
+                }
 
-        if ($error !== null) {
-            $message .= ": {$error}";
+                throw ErrorMapper::tokenConnectionFailure(self::OPERATION, self::METHOD, $this->tokenUrl, $exception, $this->clientSecret);
+            } catch (HttpRequestException $exception) {
+                // Only when a transport error carried a response; the response is used, the exception dropped.
+                $response = $exception->response;
+            }
+
+            if ($response->successful()) {
+                return $response;
+            }
+
+            if (RetryPolicy::isRetryableStatus($response->status()) && $this->retries->waitBeforeRetry($attempt, $response)) {
+                continue;
+            }
+
+            throw ErrorMapper::tokenResponse(self::OPERATION, self::METHOD, $this->tokenUrl, $response, $this->clientSecret);
         }
-
-        if ($description !== null) {
-            $message .= $error === null ? ": {$description}" : " ({$description})";
-        }
-
-        return $message.'.';
-    }
-
-    private function errorField(Response $response, string $key): ?string
-    {
-        $value = $response->json($key, flags: 0);
-
-        if (! is_string($value)) {
-            return null;
-        }
-
-        $value = trim((string) preg_replace('/[[:cntrl:]]+/', ' ', $value));
-        $value = str_replace($this->clientSecret, '[redacted]', $value);
-
-        return $value === '' ? null : mb_strimwidth($value, 0, 300, '...');
     }
 }
