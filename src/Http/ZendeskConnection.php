@@ -7,6 +7,7 @@ use AlexanderPoellmann\LaravelZendesk\Auth\ClientCredentialsTokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Auth\StaticTokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Contracts\TokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
+use AlexanderPoellmann\LaravelZendesk\Support\Deprecations;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as Config;
@@ -42,8 +43,6 @@ class ZendeskConnection
     private const string DEFAULT_SCOPE = 'read write';
 
     private const int DEFAULT_MAX_RETRY_WAIT = 10;
-
-    private static bool $apiTokenDeprecationTriggered = false;
 
     /** scheme://subdomain.hostname[:port], without a trailing slash. */
     private ?string $origin = null;
@@ -148,13 +147,14 @@ class ZendeskConnection
     }
 
     /**
-     * Let the next api_token connection trigger its deprecation again.
+     * Let every deprecation of the package trigger again, the api_token one included
+     * (Deprecations::flushState()).
      *
      * @internal For tests.
      */
     public static function flushState(): void
     {
-        self::$apiTokenDeprecationTriggered = false;
+        Deprecations::flushState();
     }
 
     private function bearerTokenProvider(): TokenProvider
@@ -304,18 +304,13 @@ class ZendeskConnection
         return $value === '' ? null : $value;
     }
 
+    /** One E_USER_DEPRECATED per process, however many connections use api_token. */
     private static function triggerApiTokenDeprecation(): void
     {
-        if (self::$apiTokenDeprecationTriggered) {
-            return;
-        }
-
-        self::$apiTokenDeprecationTriggered = true;
-
-        trigger_error(
+        Deprecations::triggerOnce(
+            self::class.'::api_token',
             'Zendesk API token authentication (ZENDESK_AUTH_METHOD=api_token) is deprecated: Zendesk deactivates all API tokens on 2027-04-30. '
             .'Switch to [client_credentials] with an OAuth confidential client (ZENDESK_CLIENT_ID, ZENDESK_CLIENT_SECRET).',
-            E_USER_DEPRECATED,
         );
     }
 }

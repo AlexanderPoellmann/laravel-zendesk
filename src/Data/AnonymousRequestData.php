@@ -28,8 +28,8 @@ class AnonymousRequestData
     ) {}
 
     /**
-     * A null priority and a null or empty recipient are left out; a `priority` in
-     * additionalAttributes is then sent as given.
+     * A null priority, a null or empty recipient and a null or empty type are left out; a
+     * `priority` or `type` in additionalAttributes is then sent as given.
      *
      * @return array<string, mixed>
      */
@@ -63,7 +63,7 @@ class AnonymousRequestData
             $payload['ticket_form_id'] = $this->ticketFormId;
         }
 
-        if ($this->type !== null) {
+        if ($this->type !== null && $this->type !== '') {
             $payload['type'] = $this->type;
         }
 

@@ -46,6 +46,10 @@ use InvalidArgumentException;
  */
 class Zendesk
 {
+    /**
+     * @internal Resolve the instance from the container (`zendesk()`, the facade or injection):
+     *           the parameters change whenever an operation is added.
+     */
     public function __construct(
         private RequestRunner $runner,
         private ZendeskConnection $connection,
@@ -367,7 +371,7 @@ class Zendesk
     {
         Deprecations::triggerOnce(
             self::class.'::'.$method,
-            sprintf('%s::%s() is deprecated; use %s instead.', self::class, $method, $replacement),
+            sprintf('%s::%s() is deprecated and will be removed in 1.0; use %s instead.', self::class, $method, $replacement),
         );
     }
 }

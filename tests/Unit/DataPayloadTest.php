@@ -90,3 +90,11 @@ it('leaves out a recipient that is null or empty', function (?string $recipient)
 
     expect($data->toPayload())->not->toHaveKey('recipient');
 })->with([null, '']);
+
+it('leaves out a type that is null or empty, so a type in additionalAttributes is sent as given', function (?string $type): void {
+    $requester = new AnonymousRequesterData('John', 'Doe', 'john@example.com');
+
+    expect((new AnonymousRequestData($requester, null, 'Help', 'Body', type: $type))->toPayload())->not->toHaveKey('type')
+        ->and((new AnonymousRequestData($requester, null, 'Help', 'Body', type: $type, additionalAttributes: ['type' => 'incident']))->toPayload()['type'])->toBe('incident')
+        ->and((new AnonymousRequestData($requester, null, 'Help', 'Body', type: 'task', additionalAttributes: ['type' => 'incident']))->toPayload()['type'])->toBe('task');
+})->with([null, '']);

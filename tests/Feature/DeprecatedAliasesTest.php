@@ -158,7 +158,7 @@ it('triggers its deprecation once per process', function (Closure $alias, Closur
         $alias(ZendeskFacade::getFacadeRoot());
     });
 
-    expect($messages)->toBe(["AlexanderPoellmann\\LaravelZendesk\\Zendesk::{$method}() is deprecated; use {$replacementName} instead."]);
+    expect($messages)->toBe(["AlexanderPoellmann\\LaravelZendesk\\Zendesk::{$method}() is deprecated and will be removed in 1.0; use {$replacementName} instead."]);
 })->with('aliases');
 
 it('triggers one deprecation for each alias, also when one alias calls another', function (): void {
