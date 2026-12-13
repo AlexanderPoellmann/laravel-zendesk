@@ -1,7 +1,9 @@
 <?php
 
 use AlexanderPoellmann\LaravelZendesk\Exceptions\AuthenticationException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\NotFoundException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ServerException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
 use Symfony\Component\Process\Process;
@@ -52,5 +54,12 @@ it('keeps credentials out of exception traces', function (): void {
             'search() with an unmappable ticket' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
             'find() with an unmappable ticket inside withTimeout()' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
             'find() with an unmappable ticket inside withoutRetries()' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            // Unused responses here prove that nothing was sent, not even the token request.
+            'create() with invalid UTF-8 and an access token' => ['class' => InvalidArgumentException::class, 'args_recorded' => true, 'unused_responses' => 2, 'leaks' => []],
+            'create() with invalid UTF-8 and an API token' => ['class' => InvalidArgumentException::class, 'args_recorded' => true, 'unused_responses' => 1, 'leaks' => []],
+            'anonymous request with invalid UTF-8' => ['class' => InvalidArgumentException::class, 'args_recorded' => true, 'unused_responses' => 1, 'leaks' => []],
+            'invalid UTF-8 in the client secret' => ['class' => ConfigurationException::class, 'args_recorded' => true, 'unused_responses' => 2, 'leaks' => []],
+            'exception during the wait before a retry' => ['class' => RuntimeException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'custom token provider inside withTimeout()' => ['class' => NotFoundException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
         ]);
 });

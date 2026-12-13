@@ -10,6 +10,9 @@
  * Usage: php -d zend.exception_ignore_args=0 credentials-in-traces.php <path to vendor/autoload.php>
  */
 
+use AlexanderPoellmann\LaravelZendesk\Contracts\TokenProvider;
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
+use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequesterData;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
 use AlexanderPoellmann\LaravelZendesk\Zendesk;
 use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
@@ -31,7 +34,11 @@ const ACCESS_TOKEN_1 = 'at1-H3nP6sYc2Dq9Lf';
 const ACCESS_TOKEN_2 = 'at2-Z8mW4tGr7Bk1Ns';
 const FIXED_TOKEN = 'ft-K6yM3pDn8Us5Gz';
 const API_TOKEN = 'api-T5vQ2xJh9Pe3Cw';
+const PROVIDER_TOKEN = 'pt-D7rX4bFk2Wy6Ju';
 const USERNAME = 'agent@example.com';
+
+/** "Müller" in ISO-8859-1, as in an email that was not converted: not valid UTF-8. */
+const INVALID_UTF8 = "M\xFCller";
 
 /** Sends every request of the application to one MockHandler. */
 final class MockedFactory extends Factory
@@ -45,6 +52,19 @@ final class MockedFactory extends Factory
     {
         return parent::createPendingRequest()->setHandler($this->handler);
     }
+}
+
+/** A token provider of the app: the token in a property and no __debugInfo(). */
+final class AppTokenProvider implements TokenProvider
+{
+    private string $token = PROVIDER_TOKEN;
+
+    public function token(): string
+    {
+        return $this->token;
+    }
+
+    public function forget(#[SensitiveParameter] string $rejected): void {}
 }
 
 /** A JSON response from the queue. */
@@ -95,6 +115,7 @@ function setup(string $scenario): array
     $apiToken = ['auth' => 'api_token', 'username' => USERNAME, 'token' => API_TOKEN];
     // A subject of the wrong type: the ticket cannot be mapped.
     $unmappable = ['id' => 42, 'subject' => ['not a string']];
+    $created = json(201, ['ticket' => ['id' => 42]]);
 
     return match ($scenario) {
         'token endpoint 401' => [$clientCredentials, [
@@ -147,7 +168,32 @@ function setup(string $scenario): array
         'search() with an unmappable ticket' => [$clientCredentials, [
             token(ACCESS_TOKEN_1), json(200, ['results' => [['result_type' => 'ticket'] + $unmappable]]),
         ]],
+        // Nothing may be sent: every queued response must be left over.
+        'create() with invalid UTF-8 and an access token' => [$clientCredentials, [token(ACCESS_TOKEN_1), $created]],
+        'create() with invalid UTF-8 and an API token' => [$apiToken, [$created]],
+        'anonymous request with invalid UTF-8' => [$clientCredentials, [json(201, ['request' => ['id' => 42]])]],
+        'invalid UTF-8 in the client secret' => [['client_secret' => CLIENT_SECRET.INVALID_UTF8] + $clientCredentials, [
+            token(ACCESS_TOKEN_1), $created,
+        ]],
+        'exception during the wait before a retry' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(503, ['error' => 'Unavailable']),
+        ]],
+        'custom token provider inside withTimeout()' => [['auth' => 'token', 'token_provider' => AppTokenProvider::class], [
+            json(404, ['error' => 'RecordNotFound']),
+        ]],
     };
+}
+
+/** Run the callback while every wait before a retry throws, as a signal handler might. */
+function withInterruptedWait(Closure $callback): mixed
+{
+    Sleep::whenFakingSleep(static fn () => throw new RuntimeException('Interrupted'));
+
+    try {
+        return $callback();
+    } finally {
+        Sleep::fake();
+    }
 }
 
 /** The call a scenario makes: tickets()->create() unless its name says otherwise. */
@@ -162,6 +208,13 @@ function call(string $scenario): mixed
         'find() with an unmappable ticket inside withoutRetries()' => zendesk()->withoutRetries(static fn (Zendesk $zendesk) => $zendesk->tickets()->find(42)),
         'list() with an unmappable ticket' => zendesk()->tickets()->list(),
         'search() with an unmappable ticket' => zendesk()->tickets()->search('damaged parcel'),
+        'create() with invalid UTF-8 and an access token',
+        'create() with invalid UTF-8 and an API token' => zendesk()->tickets()->create(new TicketData('Printer on fire', INVALID_UTF8)),
+        'anonymous request with invalid UTF-8' => zendesk()->requests()->createAnonymous(
+            new AnonymousRequestData(new AnonymousRequesterData('Jane', 'Doe', 'jane@example.com'), null, 'Printer on fire', INVALID_UTF8),
+        ),
+        'exception during the wait before a retry' => withInterruptedWait(static fn () => zendesk()->tickets()->find(42)),
+        'custom token provider inside withTimeout()' => zendesk()->withTimeout(5, static fn (Zendesk $zendesk) => $zendesk->tickets()->find(42)),
         default => zendesk()->tickets()->create(new TicketData('Printer on fire', 'Help')),
     };
 }
@@ -220,6 +273,7 @@ function scenario(string $scenario): array
         'access token 2' => ACCESS_TOKEN_2,
         'fixed token' => FIXED_TOKEN,
         'API token' => API_TOKEN,
+        'provider token' => PROVIDER_TOKEN,
         'Basic credentials' => base64_encode(USERNAME.'/token:'.API_TOKEN),
     ];
 
@@ -264,6 +318,12 @@ foreach ([
     'search() with an unmappable ticket',
     'find() with an unmappable ticket inside withTimeout()',
     'find() with an unmappable ticket inside withoutRetries()',
+    'create() with invalid UTF-8 and an access token',
+    'create() with invalid UTF-8 and an API token',
+    'anonymous request with invalid UTF-8',
+    'invalid UTF-8 in the client secret',
+    'exception during the wait before a retry',
+    'custom token provider inside withTimeout()',
 ] as $name) {
     $results[$name] = scenario($name);
 }

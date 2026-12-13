@@ -146,7 +146,7 @@ class ApiException extends ZendeskException
         string $operation,
         string $method,
         string $url,
-        Response $response,
+        #[\SensitiveParameter] Response $response,
         ?string $errorCode,
         ?string $requestId,
     ): string {

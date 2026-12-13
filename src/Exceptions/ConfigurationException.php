@@ -16,6 +16,11 @@ class ConfigurationException extends ZendeskException
         return new static("Missing Zendesk configuration value [laravel-zendesk.{$key}]. {$hint}");
     }
 
+    public static function invalidEncoding(string $key, string $env): static
+    {
+        return new static("Invalid Zendesk configuration value [laravel-zendesk.{$key}] ({$env}): it is not valid UTF-8.");
+    }
+
     public static function removedAuthMethod(string $method, string $advice): static
     {
         return new static("The Zendesk authentication method [{$method}] is no longer supported (laravel-zendesk.auth, ZENDESK_AUTH_METHOD). {$advice}");

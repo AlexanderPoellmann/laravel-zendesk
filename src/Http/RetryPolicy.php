@@ -68,7 +68,7 @@ final class RetryPolicy
      * @param  int  $startedAt  When the first attempt started, from now().
      * @param  Deadline|null  $deadline  The deadline of withTimeout(), if any.
      */
-    public function waitBeforeRetry(int $attempt, ?Response $response, int $startedAt, ?Deadline $deadline = null): ?float
+    public function waitBeforeRetry(int $attempt, #[\SensitiveParameter] ?Response $response, int $startedAt, ?Deadline $deadline = null): ?float
     {
         if ($attempt >= self::MAX_ATTEMPTS || $this->maxRetryDuration === 0) {
             return null;

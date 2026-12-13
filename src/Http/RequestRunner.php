@@ -12,6 +12,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException as HttpRequestException;
 use Illuminate\Http\Client\Response;
 use InvalidArgumentException;
+use JsonException;
 use Spatie\LaravelData\Exceptions\CannotCreateData;
 use TypeError;
 use UnexpectedValueException;
@@ -68,6 +69,7 @@ class RequestRunner
      * @param  string  $path  A path relative to {origin}/api/v2/, such as "tickets/42.json".
      * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string, headers?: array<string, string>}  $options
      *
+     * @throws InvalidArgumentException Invalid options, or a JSON body that cannot be encoded; nothing was sent.
      * @throws ApiException A status outside 2xx, as the subclass for that status.
      * @throws ConnectionException No response arrived, or the time limit of withTimeout() was used up.
      * @throws ZendeskException The token request or the configuration failed.
@@ -76,6 +78,7 @@ class RequestRunner
     {
         $method = strtoupper($method);
         self::validateOptions($options);
+        self::assertEncodable($operation, $options);
         $url = $this->url($path, $options['query'] ?? []);
         $retryable = $this->retriesEnabled && in_array($method, self::READ_METHODS, true);
         $policy = $retryable ? $this->retryPolicy() : null;
@@ -360,7 +363,7 @@ class RequestRunner
     /**
      * @return array{method: string, url: string, redact: list<string>}
      */
-    private function describe(Response $response): array
+    private function describe(#[\SensitiveParameter] Response $response): array
     {
         if (isset($this->sent[$response])) {
             return $this->sent[$response];
@@ -401,6 +404,27 @@ class RequestRunner
 
         if (array_key_exists('headers', $options)) {
             self::validateHeaders($options['headers']);
+        }
+    }
+
+    /**
+     * Refuse a JSON body that Guzzle could not encode, such as text that is not valid UTF-8 or
+     * NAN. Guzzle would only fail with the credentials already attached, and its exception's trace
+     * would hold them. Encoded with Guzzle's flags (0) and only as a check: the array itself is
+     * sent, so the request and what Http::fake() sees stay the same.
+     *
+     * @param  array<array-key, mixed>  $options
+     */
+    private static function assertEncodable(string $operation, array $options): void
+    {
+        if (! array_key_exists('json', $options)) {
+            return;
+        }
+
+        try {
+            json_encode($options['json'], JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new InvalidArgumentException("The JSON body of the Zendesk operation [{$operation}] cannot be encoded: {$exception->getMessage()}.", previous: $exception);
         }
     }
 

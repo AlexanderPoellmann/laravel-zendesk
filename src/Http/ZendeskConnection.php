@@ -309,8 +309,9 @@ class ZendeskConnection
 
     /**
      * What print_r() and var_dump() show: the API token redacted, the container and the config
-     * repository left out. The token provider shows its own redacted __debugInfo(). Not covered:
-     * Symfony's dump(), which also lists the real properties.
+     * repository left out. The token provider shows its own redacted __debugInfo(); one of the
+     * app without that method shows only its class name, because its properties may hold a token.
+     * Not covered: Symfony's dump(), which also lists the real properties.
      *
      * @return array<string, mixed>
      */
@@ -322,7 +323,9 @@ class ZendeskConnection
             'timeout' => $this->timeout,
             'connectTimeout' => $this->connectTimeout,
             'authMethod' => $this->authMethod,
-            'tokenProvider' => $this->tokenProvider,
+            'tokenProvider' => $this->tokenProvider === null || method_exists($this->tokenProvider, '__debugInfo')
+                ? $this->tokenProvider
+                : get_debug_type($this->tokenProvider).' [properties left out: no __debugInfo()]',
             'maxRetryWait' => $this->maxRetryWait,
             'maxRetryDuration' => $this->maxRetryDuration,
             'basicCredentials' => $this->basicCredentials === null ? null : [
@@ -482,6 +485,9 @@ class ZendeskConnection
         $clientId = $this->string('client_id') ?? throw ConfigurationException::missingSetting('client_id', 'ZENDESK_CLIENT_ID');
         $clientSecret = $this->string('client_secret') ?? throw ConfigurationException::missingSetting('client_secret', 'ZENDESK_CLIENT_SECRET');
         $scope = $this->string('scope') ?? self::DEFAULT_SCOPE;
+        self::assertUtf8('client_id', 'ZENDESK_CLIENT_ID', $clientId);
+        self::assertUtf8('client_secret', 'ZENDESK_CLIENT_SECRET', $clientSecret);
+        self::assertUtf8('scope', 'ZENDESK_SCOPE', $scope);
         $lifetime = $this->tokenLifetime();
 
         return new ClientCredentialsTokenProvider(
@@ -555,6 +561,17 @@ class ZendeskConnection
         }
 
         return $lifetime;
+    }
+
+    /**
+     * For the values in the JSON body of the token request, which could not be encoded otherwise.
+     * The exception names the setting, never its value.
+     */
+    private static function assertUtf8(string $key, string $env, #[\SensitiveParameter] string $value): void
+    {
+        if (preg_match('//u', $value) !== 1) {
+            throw ConfigurationException::invalidEncoding($key, $env);
+        }
     }
 
     private function string(string $key): ?string

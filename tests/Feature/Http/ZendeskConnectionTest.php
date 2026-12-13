@@ -3,6 +3,7 @@
 use AlexanderPoellmann\LaravelZendesk\Auth\AuthMethod;
 use AlexanderPoellmann\LaravelZendesk\Auth\ClientCredentialsTokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Auth\StaticTokenProvider;
+use AlexanderPoellmann\LaravelZendesk\Contracts\TokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use AlexanderPoellmann\LaravelZendesk\Tests\Fixtures\RecordingTokenProvider;
@@ -392,3 +393,44 @@ it('shows the redacted token provider when dumped', function (string $auth, arra
     'client_credentials' => ['client_credentials', [], 'client-secret-value', ClientCredentialsTokenProvider::class],
     'fixed token' => ['token', ['token' => 'fixed-token-value'], 'fixed-token-value', StaticTokenProvider::class],
 ]);
+
+it('shows only the class name of a custom token provider without __debugInfo()', function (): void {
+    config()->set('laravel-zendesk.auth', 'token');
+    config()->set('laravel-zendesk.token_provider', RecordingTokenProvider::class);
+    $connection = app(ZendeskConnection::class);
+    $connection->tokenProvider()->forget('rejected-token-value');
+
+    expect($connection->__debugInfo()['tokenProvider'])->toBe(RecordingTokenProvider::class.' [properties left out: no __debugInfo()]');
+
+    foreach (zendeskDebugOutput($connection) as $printed) {
+        expect($printed)->not->toContain('rejected-token-value');
+    }
+});
+
+it('shows a custom token provider through its own __debugInfo()', function (): void {
+    $provider = new class implements TokenProvider
+    {
+        private string $token = 'provider-token-value';
+
+        public function token(): string
+        {
+            return $this->token;
+        }
+
+        public function forget(#[SensitiveParameter] string $rejected): void {}
+
+        public function __debugInfo(): array
+        {
+            return ['source' => 'vault'];
+        }
+    };
+    config()->set('laravel-zendesk.auth', 'token');
+    $connection = app(ZendeskConnection::class)->withTokenProvider($provider);
+
+    expect($connection->__debugInfo()['tokenProvider'])->toBe($provider);
+
+    foreach (zendeskDebugOutput($connection) as $printed) {
+        expect($printed)->not->toContain('provider-token-value')
+            ->and($printed)->toContain('vault');
+    }
+});

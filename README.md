@@ -168,6 +168,8 @@ class VaultTokenProvider implements TokenProvider
 
 After a 401 the request is sent once more only if `token()` then returns a different token. A fixed `ZENDESK_TOKEN` never changes, so a 401 throws at once.
 
+When `print_r()` or `var_dump()` prints the package's objects, also as arguments in an exception trace, a provider without a `__debugInfo()` method appears only by its class name, because its properties may hold the token.
+
 ### `api_token` (deprecated)
 
 ```dotenv

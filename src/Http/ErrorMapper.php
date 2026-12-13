@@ -232,7 +232,7 @@ final class ErrorMapper
     /**
      * @param  list<string>  $redact
      */
-    public static function requestId(Response $response, #[\SensitiveParameter] array $redact = []): ?string
+    public static function requestId(#[\SensitiveParameter] Response $response, #[\SensitiveParameter] array $redact = []): ?string
     {
         return self::text($response->header('X-Zendesk-Request-Id'), $redact);
     }
@@ -240,7 +240,7 @@ final class ErrorMapper
     /**
      * Retry-After in seconds, from delta-seconds or an HTTP date; never negative, null if missing or invalid.
      */
-    public static function retryAfter(Response $response): ?int
+    public static function retryAfter(#[\SensitiveParameter] Response $response): ?int
     {
         $value = trim($response->header('Retry-After'));
 

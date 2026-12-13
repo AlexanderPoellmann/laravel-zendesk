@@ -117,7 +117,7 @@ class UnexpectedResponseException extends ZendeskException
         ];
     }
 
-    private static function headline(string $operation, string $method, string $url, Response $response, ?string $requestId): string
+    private static function headline(string $operation, string $method, string $url, #[\SensitiveParameter] Response $response, ?string $requestId): string
     {
         $reason = ErrorMapper::text($response->reason());
 

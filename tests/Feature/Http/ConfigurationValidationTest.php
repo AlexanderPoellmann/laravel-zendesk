@@ -164,3 +164,22 @@ it('reports a missing credential from validate()', function (): void {
         ->toThrow(ConfigurationException::class, 'Set ZENDESK_CLIENT_ID.');
     Http::assertNothingSent();
 });
+
+it('rejects a setting of the token request that is not valid UTF-8 without showing it', function (string $key, string $env): void {
+    config()->set('laravel-zendesk', [
+        'subdomain' => 'example',
+        'auth' => 'client_credentials',
+        'client_id' => 'client-id',
+        'client_secret' => 'client-secret-value',
+        'scope' => 'read write',
+        $key => "setting-value-\xFC",
+    ]);
+
+    expect(fn () => zendesk()->users()->me())
+        ->toThrow(ConfigurationException::class, "Invalid Zendesk configuration value [laravel-zendesk.{$key}] ({$env}): it is not valid UTF-8.");
+    Http::assertNothingSent();
+})->with([
+    ['client_id', 'ZENDESK_CLIENT_ID'],
+    ['client_secret', 'ZENDESK_CLIENT_SECRET'],
+    ['scope', 'ZENDESK_SCOPE'],
+]);
