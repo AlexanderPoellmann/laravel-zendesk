@@ -26,7 +26,7 @@ Upgrading from 0.2? Read [UPGRADING.md](https://github.com/AlexanderPoellmann/la
 
 The package covers the parts of the Zendesk Support API that a typical Laravel application needs:
 
-- tickets: create, find, list, update, delete, add comments, and safe updates that fail instead of overwriting someone else's change;
+- tickets: create, find, list, search, update, delete, add comments, and safe updates that fail instead of overwriting someone else's change;
 - users: create or update, find, and the user the credentials belong to;
 - anonymous requests, as a public contact form sends them;
 - attachment uploads, with or without credentials;
@@ -120,6 +120,8 @@ ZENDESK_CLIENT_SECRET=...
 ZENDESK_SCOPE="tickets:read tickets:write users:read"
 ```
 
+[Searching tickets](#searching-tickets) needs the `read` scope; `tickets:read` is not enough.
+
 **Token caching.** A token is fetched on the first authenticated request. It is cached together with its expiry until 60 seconds before it expires, encrypted with your app's encrypter (so with `APP_KEY`). Zendesk accepts a requested lifetime of [300 to 172,800 seconds][zd-token-request]. The package asks for `ZENDESK_TOKEN_LIFETIME` (1800 by default) and uses the `expires_in` Zendesk returns.
 
 The token is stored in `ZENDESK_TOKEN_CACHE_STORE`, or the default cache store, under `laravel-zendesk:access-token:` followed by a SHA-256 hash of subdomain, client ID and scope. Changing any of them never reuses an old token. The client secret is not part of the key, so after a change of the secret a cached token keeps working until it expires; `zendesk:check` therefore fetches a new one. A cached token that cannot be decrypted, for example after rotating `APP_KEY`, is dropped and replaced. There is no lock: workers that find no token at the same time each fetch one, which Zendesk allows.
@@ -189,7 +191,7 @@ Zendesk::tickets()->find(42);
 
 | Resource | Methods |
 |---|---|
-| `tickets()` | `create(TicketData)`, `find(id, query)`, `list(query)`, `update(id, attributes, ifUnmodifiedSince:)`, `addComment(id, CommentData, ifUnmodifiedSince:)`, `delete(id)` |
+| `tickets()` | `create(TicketData, idempotencyKey:)`, `find(id, query)`, `list(query)`, `search(query, perPage:, sortBy:, sortOrder:, page:)`, `update(id, attributes, ifUnmodifiedSince:)`, `addComment(id, CommentData, ifUnmodifiedSince:)`, `delete(id)` |
 | `ticket($id)` | `find(query)`, `update(attributes, ifUnmodifiedSince:)`, `addComment(CommentData, ifUnmodifiedSince:)`, `delete()`, `recipients()`, `findComment(body)` |
 | `users()` | `createOrUpdate(UserData)`, `find(id)`, `me()` |
 | `requests()` | `createAnonymous(AnonymousRequestData)` |
@@ -236,6 +238,40 @@ $page = zendesk()->tickets()->list(['page[size]' => 100, 'sort' => '-updated_at'
 $page->tickets; // list<TicketResponse>
 $page->meta;    // ['has_more' => true, 'after_cursor' => '…', …]
 ```
+
+With `'include' => ['users']`, Zendesk [sideloads the users][zd-sideload] of the tickets, and `requester()` returns the ticket's requester as a `UserResponse` without another request. It is `null` when the users were not sideloaded or the requester is not among them, and it is not part of `toArray()` or `toJson()`:
+
+```php
+zendesk()->tickets()->find(42, ['include' => ['users']])->requester()?->email; // "jane@example.com"
+```
+
+### Searching tickets
+
+```php
+use AlexanderPoellmann\LaravelZendesk\Enums\SortOrder;
+use AlexanderPoellmann\LaravelZendesk\Enums\TicketSort;
+
+$page = zendesk()->tickets()->search(
+    'damaged parcel',
+    perPage: 20,                    // 1 to 100, default 100
+    sortBy: TicketSort::UpdatedAt,  // default: Zendesk's relevance
+    sortOrder: SortOrder::Descending,
+    page: 1,
+);
+
+$page->tickets[0]->subject;
+$page->tickets[0]->requester()?->name; // search always asks for the users
+$page->count;                          // all matches, not only this page
+```
+
+- **Query.** The text is [Zendesk search syntax][zd-search-syntax], sent as you give it after `type:ticket`, so operators work: `'requester:jane@example.com status<solved'`. The package does not remove operators. If the text comes from a user who should not use them, remove them yourself. A blank query throws an `InvalidArgumentException`.
+- **Paging.** Zendesk returns [only the first 1,000 results of a search][zd-search]. A page that starts beyond them throws an `InvalidArgumentException` instead of being sent. `count` is the number of all matches and can be higher than 1,000.
+- **Delay.** Zendesk needs [up to a few minutes][zd-search] to index a new ticket, so do not search for a ticket you have just created.
+- **Rate limit.** Search has [its own limit][zd-search], 2,500 requests per minute by default, and its requests also count towards the account's global limit.
+- **Scope.** With OAuth, search [needs the `read` scope][zd-search]; `tickets:read` is not enough. The package's default `read write` includes it.
+- **Personal data.** The search text is part of the URL, so it appears in exception messages and in `context()`. When people search for an email address, it ends up in your logs and error tracker; see [Errors](#errors).
+
+For a search box, combine it with a [time limit](#a-time-limit-for-several-calls-withtimeout).
 
 ### One ticket: `ticket($id)`
 
@@ -410,7 +446,7 @@ Every failure of a Zendesk call is a `ZendeskException` (a `RuntimeException`); 
 ```
 ZendeskException
 ├── ConfigurationException         missing or invalid configuration
-├── ConnectionException            no response: DNS, connect, TLS, timeout; see outcomeUnknown()
+├── ConnectionException            no response: DNS, connect, TLS, timeout, withTimeout() limit; see outcomeUnknown()
 ├── UnexpectedResponseException    2xx, but not the body the operation needs
 └── ApiException                   any other non-2xx status
     ├── AuthenticationException    401, 403; any rejection of the OAuth client by the token endpoint
@@ -423,7 +459,7 @@ ZendeskException
 
 `ApiException` has `status()`, `errorCode()` (such as `RecordInvalid` or `UpdateConflict`), `details()`, `requestId()` (the `X-Zendesk-Request-Id` for Zendesk support), `retryAfter()` and `responseBody()`.
 
-**`outcomeUnknown()`.** A `ConnectionException` says whether Zendesk may have received the request. It is `false` only when the request certainly was not sent: the host could not be resolved, or no connection could be made. After a timeout it is `true`: a create may have happened, so check before you send a write again.
+**`outcomeUnknown()`.** A `ConnectionException` says whether Zendesk may have received the request. It is `false` only when the request certainly was not sent: the host could not be resolved, no connection could be made, or the time limit of [`withTimeout()`](#a-time-limit-for-several-calls-withtimeout) was used up before. After a timeout it is `true`: a create may have happened, so check before you send a write again.
 
 **`retryAfter()`.** The seconds from Zendesk's [`Retry-After` header][zd-rate-limits], if any. In a queued job, release the job instead of retrying at once:
 
@@ -446,7 +482,7 @@ public function handle(): void
 
 **`context()`.** Every package exception has `context()`, which Laravel adds to the log entry when the exception is reported: operation, method, URL and, where known, status, error code, request ID and `Retry-After`. Use it in your own log calls as well: `Log::warning('Zendesk update failed', $e->context())`.
 
-**Messages.** A message names the operation, the HTTP method and the full URL. For an `ApiException` or `UnexpectedResponseException` it adds the response body, cut to 2048 bytes (`responseBody()` keeps the full response body). For a `ConnectionException`, where no response arrived, it adds the JSON **request** body instead, also cut to 2048 bytes; for a new ticket or anonymous request that is the ticket text and the requester's name and email address (a binary body, such as an upload, is left out). Credentials (tokens, the client secret, Basic auth) are never part of a message or of `context()`, and token endpoint errors never include a body.
+**Messages.** A message names the operation, the HTTP method and the full URL, which for a [ticket search](#searching-tickets) contains the search text. For an `ApiException` or `UnexpectedResponseException` it adds the response body, cut to 2048 bytes (`responseBody()` keeps the full response body). For a `ConnectionException`, where no response arrived, it adds the JSON **request** body instead, also cut to 2048 bytes; for a new ticket or anonymous request that is the ticket text and the requester's name and email address (a binary body, such as an upload, is left out). Credentials (tokens, the client secret, Basic auth) are never part of a message or of `context()`, and token endpoint errors never include a body.
 
 Request and response bodies can therefore contain personal data, and so can the messages, your logs and anything your error tracker receives when the exception is reported. If your app must not send personal data to its error tracker, filter these messages before they leave the app, for example in the tracker's before-send hook. The `client_credentials` token request (the client secret in its body, the access token in its response) goes through Laravel's HTTP client and its events like any other request, so request watchers such as Telescope record it unless you filter it.
 
@@ -463,7 +499,7 @@ Request and response bodies can therefore contain personal data, and so can the 
 | A read, token cached | 3 × 30 s + 2 × 10 s = 110 s | 30 s: a 30-second first attempt is not retried, and the retries after a faster one end 20 s after the start |
 | A read that first fetches a `client_credentials` token | 110 s + 110 s = 220 s | 30 s for the token request, which leaves the read no time to retry, + 30 s for the read's first attempt = 60 s |
 
-Fast failures still get all 3 attempts, with waits of about 0.2 and 0.6 seconds. A slow failure, such as a 15-second 503, is retried once at most, with a timeout of the roughly 4.8 seconds that are left. `ZENDESK_MAX_RETRY_DURATION=0` turns retries off for reads and the token request. The time the token request takes inside a read counts towards that read's limit. The resend after a 401 is not a retry and is not limited, so a read that gets a 401 can take one more token request and attempt.
+Fast failures still get all 3 attempts, with waits of about 0.2 and 0.6 seconds. A slow failure, such as a 15-second 503, is retried once at most, with a timeout of the roughly 4.8 seconds that are left. `ZENDESK_MAX_RETRY_DURATION=0` turns retries off for reads and the token request. The time the token request takes inside a read counts towards that read's limit. The resend after a 401 is not a retry and is not limited, so a read that gets a 401 can take one more token request and attempt. To limit all of this together, use [`withTimeout()`](#a-time-limit-for-several-calls-withtimeout).
 
 `withoutRetries()` switches read retries off for everything inside the callback, for example when a read must fail fast:
 
@@ -473,7 +509,55 @@ use AlexanderPoellmann\LaravelZendesk\Zendesk;
 $ticket = zendesk()->withoutRetries(fn (Zendesk $zendesk) => $zendesk->tickets()->find(42));
 ```
 
-Because writes are never resent automatically, a queued job that creates tickets can still create a duplicate: when the response is lost (`ConnectionException` with `outcomeUnknown()` true) and the job is retried, Zendesk may already have created the first ticket. Zendesk does not reject a second ticket with the same external ID ([external IDs don't have to be unique][zd-list-tickets]), so an `externalId` alone does not prevent the duplicate. After such a failure, look the ticket up before you create it again, or do not retry after an unknown outcome:
+### A time limit for several calls: `withTimeout()`
+
+`withTimeout()` sets one deadline for everything inside the callback, for example when a page must not wait longer than 5 seconds for Zendesk:
+
+```php
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ZendeskException;
+use AlexanderPoellmann\LaravelZendesk\Zendesk;
+
+try {
+    $page = zendesk()->withTimeout(5, fn (Zendesk $zendesk) => $zendesk->tickets()->search('damaged parcel'));
+} catch (ZendeskException $e) {
+    report($e);
+    $page = null; // show "Zendesk is not available right now"
+}
+```
+
+All requests together end within these 5 seconds: the API requests, the `client_credentials` token request, retries and their waits, the resend after a 401, and several calls in a row. It is not a limit per request.
+
+- Each request gets the time left as its timeout. That can be longer than the configured `timeout`, so `withTimeout(120, …)` also gives a large upload more time. `connect_timeout` still applies, but never exceeds the time left.
+- A retry starts only with at least 1 second left, of the deadline or of `max_retry_duration`, whichever ends first. Otherwise the last error is thrown.
+- Any other request starts only with at least 0.1 seconds left. Otherwise it is not sent, and a `ConnectionException` with `outcomeUnknown() === false` is thrown. A write that was sent and then ran into the deadline has `outcomeUnknown() === true`, as after any timeout.
+- In nested calls the earlier deadline counts. The previous state returns when the callback returns or throws.
+- `$seconds` must be at least 0.1, otherwise an `InvalidArgumentException` is thrown.
+
+**Not covered:** requests that your own [`TokenProvider`](#token-a-fixed-token-or-your-own-provider) sends, and a request from `http()` or `anonymousHttp()` that you send after the callback has ended. Such a request gets its timeout when it is built, so build it right before you send it.
+
+Combine it with `withoutRetries()`, in either order, to give one attempt all the time:
+
+```php
+$ticket = zendesk()->withTimeout(5, fn (Zendesk $zendesk) => $zendesk->withoutRetries(
+    fn (Zendesk $zendesk) => $zendesk->tickets()->find(42),
+));
+```
+
+### Creating a ticket only once: `idempotencyKey`
+
+Because writes are never resent automatically, a queued job that creates tickets can still create a duplicate: when the response is lost (`ConnectionException` with `outcomeUnknown()` true) and the job is retried, Zendesk may already have created the first ticket. Zendesk does not reject a second ticket with the same external ID ([external IDs don't have to be unique][zd-list-tickets]), so an `externalId` alone does not prevent the duplicate. An [idempotency key][zd-idempotency] does:
+
+```php
+zendesk()->tickets()->create($ticket, idempotencyKey: $order->uuid);
+```
+
+- Use one stable key per business object, such as the UUID of the order, not a new one per attempt. When the job runs again with the same key and the same ticket, Zendesk returns the original response instead of creating a second ticket.
+- The package still sends every create once. Retrying is up to you, for example by releasing the queued job.
+- The same key with a different body throws an `UnprocessableException` whose `errorCode()` is `IdempotentRequestError`, so build the same `TicketData` on every attempt, without values such as the current time.
+- Zendesk forgets a key after two hours. A later retry creates a second ticket.
+- Only `tickets()->create()` takes a key. A blank one throws an `InvalidArgumentException`.
+
+For retries after more than two hours, or without a key, look the ticket up before you create it again, or do not retry after an unknown outcome:
 
 ```php
 use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
@@ -595,6 +679,7 @@ See [UPGRADING.md](https://github.com/AlexanderPoellmann/laravel-zendesk/blob/ma
 [zd-comments]: https://developer.zendesk.com/api-reference/ticketing/tickets/ticket_comments/#json-format
 [zd-create-request]: https://developer.zendesk.com/api-reference/ticketing/tickets/ticket-requests/#create-request
 [zd-grant]: https://developer.zendesk.com/api-reference/ticketing/oauth/grant_type_tokens/#client-credentials-grant-type
+[zd-idempotency]: https://developer.zendesk.com/api-reference/ticketing/introduction/#idempotency
 [zd-list-tickets]: https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#list-tickets
 [zd-migration]: https://developer.zendesk.com/documentation/authentication/oauth-migration/
 [zd-new-requester]: https://developer.zendesk.com/documentation/ticketing/managing-tickets/creating-and-updating-tickets/#creating-a-ticket-with-a-new-requester
@@ -604,6 +689,9 @@ See [UPGRADING.md](https://github.com/AlexanderPoellmann/laravel-zendesk/blob/ma
 [zd-rate-limits]: https://developer.zendesk.com/api-reference/introduction/rate-limits/#monitoring-your-request-activity
 [zd-safe-update]: https://developer.zendesk.com/documentation/ticketing/managing-tickets/creating-and-updating-tickets/#protecting-against-ticket-update-collisions
 [zd-scope]: https://developer.zendesk.com/api-reference/ticketing/oauth/grant_type_tokens/#scope
+[zd-search]: https://developer.zendesk.com/api-reference/ticketing/ticket-management/search/
+[zd-search-syntax]: https://support.zendesk.com/hc/en-us/articles/4408886879258
+[zd-sideload]: https://developer.zendesk.com/documentation/api-basics/working-with-data/side_loading/
 [zd-ticket-json]: https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/#json-format
 [zd-tickets]: https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/
 [zd-token-request]: https://developer.zendesk.com/api-reference/ticketing/oauth/grant_type_tokens/#create-token-for-grant-type
