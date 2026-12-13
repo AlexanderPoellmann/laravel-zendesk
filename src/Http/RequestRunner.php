@@ -32,13 +32,17 @@ use WeakMap;
  * which token was rejected and forgets it, and the request is resent once if token() then
  * returns a different one.
  *
+ * Deadline: inside withTimeout(), no request goes past the deadline ZendeskConnection holds. A
+ * first attempt, retry or resend with less than Deadline::MIN_REQUEST_SECONDS left is not sent and
+ * throws a ConnectionException.
+ *
  * Redirects are never followed (ZendeskConnection): a 3xx response is an ApiException.
  */
 class RequestRunner
 {
     private const array READ_METHODS = ['GET', 'HEAD'];
 
-    private const array OPTIONS = ['query', 'json', 'body', 'content_type'];
+    private const array OPTIONS = ['query', 'json', 'body', 'content_type', 'headers'];
 
     private bool $retriesEnabled = true;
 
@@ -56,15 +60,16 @@ class RequestRunner
      * Send a request and return its 2xx response.
      *
      * Options: "query" for query parameters, "json" for a JSON body, or "body" with "content_type"
-     * for a raw body such as an upload. $authenticated false sends no credentials. Query values
-     * are strings, numbers, booleans (true as "1") or null (a bare key), encoded as Query::build() does.
+     * for a raw body such as an upload. "headers" adds headers to every attempt, replacing those of
+     * the same name. $authenticated false sends no credentials. Query values are strings, numbers,
+     * booleans (true as "1") or null (a bare key), encoded as Query::build() does.
      *
      * @param  string  $operation  What the caller does, for messages and logs, such as "find ticket".
      * @param  string  $path  A path relative to {origin}/api/v2/, such as "tickets/42.json".
-     * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string}  $options
+     * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string, headers?: array<string, string>}  $options
      *
      * @throws ApiException A status outside 2xx, as the subclass for that status.
-     * @throws ConnectionException No response arrived.
+     * @throws ConnectionException No response arrived, or the time limit of withTimeout() was used up.
      * @throws ZendeskException The token request or the configuration failed.
      */
     public function send(string $operation, string $method, string $path, array $options = [], bool $authenticated = true): Response
@@ -77,10 +82,12 @@ class RequestRunner
         $refreshed = false;
         $attempt = 1;
         $startedAt = RetryPolicy::now();
-        // Seconds of max_retry_duration left for the current retry; null for the first attempt.
+        $deadline = $this->connection->deadline();
+        // Seconds left for the current retry; null for the first attempt.
         $left = null;
 
         while (true) {
+            $deadline?->assertTimeLeft($operation, $method, $url);
             $request = $authenticated ? $this->connection->authenticated() : $this->connection->anonymous();
             [$bearer, $redact] = self::credentials($request);
 
@@ -88,10 +95,16 @@ class RequestRunner
                 $request = RetryPolicy::limitTimeout($request, $left);
             }
 
+            if ($deadline !== null) {
+                // Getting the token may have used up the time.
+                $deadline->assertTimeLeft($operation, $method, $url);
+                $request = $deadline->limit($request);
+            }
+
             try {
                 $response = self::dispatch($request, $method, $url, $options);
             } catch (HttpConnectionException $exception) {
-                $next = $policy?->waitBeforeRetry($attempt, null, $startedAt);
+                $next = $policy?->waitBeforeRetry($attempt, null, $startedAt, $deadline);
 
                 if ($next !== null) {
                     $left = $next;
@@ -121,7 +134,7 @@ class RequestRunner
             }
 
             $next = $policy !== null && RetryPolicy::isRetryableStatus($response->status())
-                ? $policy->waitBeforeRetry($attempt, $response, $startedAt)
+                ? $policy->waitBeforeRetry($attempt, $response, $startedAt, $deadline)
                 : null;
 
             if ($next !== null) {
@@ -224,10 +237,14 @@ class RequestRunner
     }
 
     /**
-     * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string}  $options
+     * @param  array{query?: array<string, mixed>, json?: array<array-key, mixed>, body?: string, content_type?: string, headers?: array<string, string>}  $options
      */
     private static function dispatch(#[\SensitiveParameter] PendingRequest $request, string $method, string $url, array $options): Response
     {
+        if (array_key_exists('headers', $options)) {
+            $request = $request->replaceHeaders($options['headers']);
+        }
+
         if (array_key_exists('body', $options)) {
             return $request->withBody($options['body'], $options['content_type'] ?? '')->send($method, $url);
         }
@@ -363,6 +380,35 @@ class RequestRunner
 
         if (array_key_exists('body', $options) !== array_key_exists('content_type', $options)) {
             throw new InvalidArgumentException('A raw Zendesk request [body] needs a [content_type], and only a raw body takes one.');
+        }
+
+        if (array_key_exists('headers', $options)) {
+            self::validateHeaders($options['headers']);
+        }
+    }
+
+    /**
+     * Names and values as HTTP allows them. Credentials come from ZendeskConnection only, so they
+     * stay known and out of messages.
+     */
+    private static function validateHeaders(mixed $headers): void
+    {
+        if (! is_array($headers)) {
+            throw new InvalidArgumentException('The Zendesk request [headers] must be an array of names and values, '.get_debug_type($headers).' given.');
+        }
+
+        foreach ($headers as $name => $value) {
+            if (! is_string($name) || preg_match('/^[a-zA-Z0-9!#$%&\'*+.^_`|~-]+$/D', $name) !== 1) {
+                throw new InvalidArgumentException("Invalid name of a Zendesk request header: [{$name}].");
+            }
+
+            if (strtolower($name) === 'authorization') {
+                throw new InvalidArgumentException('The Zendesk request [headers] cannot set Authorization: the configured credentials are sent.');
+            }
+
+            if (! is_string($value) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $value) === 1) {
+                throw new InvalidArgumentException("The Zendesk request header [{$name}] must be a string without control characters.");
+            }
         }
     }
 }

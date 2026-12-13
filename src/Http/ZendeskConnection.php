@@ -8,6 +8,7 @@ use AlexanderPoellmann\LaravelZendesk\Auth\StaticTokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Contracts\TokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
 use AlexanderPoellmann\LaravelZendesk\Support\Deprecations;
+use Closure;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as Config;
@@ -71,6 +72,9 @@ class ZendeskConnection
 
     private ?int $maxRetryDuration = null;
 
+    /** Set while a withTimeout() callback runs. */
+    private ?Deadline $deadline = null;
+
     /** @var array{username: string, token: string}|null */
     private ?array $basicCredentials = null;
 
@@ -102,7 +106,46 @@ class ZendeskConnection
             return $this->anonymous()->withBasicAuth($credentials['username'].'/token', $credentials['token']);
         }
 
-        return $this->anonymous()->withToken($this->bearerTokenProvider()->token());
+        $request = $this->anonymous()->withToken($this->bearerTokenProvider()->token());
+
+        // Getting the token may have taken time since anonymous() set the timeouts.
+        return $this->deadline?->limit($request) ?? $request;
+    }
+
+    /**
+     * Run the callback with a deadline $seconds from now for every request this connection
+     * builds, the token request included; the previous deadline returns when it ends or throws.
+     * In nested calls the earlier deadline counts.
+     *
+     * @internal Use `zendesk()->withTimeout()`.
+     *
+     * @template TResult
+     *
+     * @param  Closure(): TResult  $callback
+     * @return TResult
+     *
+     * @throws InvalidArgumentException for $seconds below 0.1, INF or NAN.
+     */
+    public function withTimeout(float $seconds, Closure $callback): mixed
+    {
+        $previous = $this->deadline;
+        $this->deadline = Deadline::after($seconds)->earliest($previous);
+
+        try {
+            return $callback();
+        } finally {
+            $this->deadline = $previous;
+        }
+    }
+
+    /**
+     * The deadline of the running withTimeout() callback, or null outside of one.
+     *
+     * @internal
+     */
+    public function deadline(): ?Deadline
+    {
+        return $this->deadline;
     }
 
     /**
@@ -310,14 +353,15 @@ class ZendeskConnection
     private function newRequest(): PendingRequest
     {
         $this->origin();
+        $left = $this->deadline?->requestTimeout();
 
         return $this->container->make(HttpFactory::class)
             ->createPendingRequest()
             ->acceptJson()
             ->asJson()
             ->withoutRedirecting()
-            ->timeout($this->timeout)
-            ->connectTimeout($this->connectTimeout);
+            ->timeout($left ?? $this->timeout)
+            ->connectTimeout($left === null ? $this->connectTimeout : min($this->connectTimeout, $left));
     }
 
     private function origin(): string
@@ -452,6 +496,7 @@ class ZendeskConnection
             lifetime: $lifetime,
             maxRetryWait: $this->maxRetryWait(),
             maxRetryDuration: $this->maxRetryDuration(),
+            deadline: fn (): ?Deadline => $this->deadline,
         );
     }
 

@@ -5,6 +5,7 @@ namespace AlexanderPoellmann\LaravelZendesk\Auth;
 use AlexanderPoellmann\LaravelZendesk\Contracts\TokenProvider;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConfigurationException;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\UnexpectedResponseException;
+use AlexanderPoellmann\LaravelZendesk\Http\Deadline;
 use AlexanderPoellmann\LaravelZendesk\Http\ErrorMapper;
 use AlexanderPoellmann\LaravelZendesk\Http\RetryPolicy;
 use Closure;
@@ -29,7 +30,8 @@ use SensitiveParameter;
  * expires or forget() drops it. ZendeskConnection is scoped, so every request, Octane request
  * and queue job starts with a new instance and an empty memory.
  *
- * The token request is retried like a read (RetryPolicy). Its exceptions never carry a
+ * The token request is retried like a read (RetryPolicy) and, inside withTimeout(), ends by the
+ * deadline. Its exceptions never carry a
  * request or response body and chain no HTTP client exception: the request holds the
  * client secret, and a response may hold a token.
  *
@@ -57,6 +59,7 @@ class ClientCredentialsTokenProvider implements TokenProvider
      * @param  Closure(): PendingRequest  $request  A new JSON request without credentials or base URL.
      * @param  int  $maxRetryWait  The longest Retry-After, in seconds, a retry waits for.
      * @param  int  $maxRetryDuration  Seconds after the first attempt after which no retry starts; 0 disables retries.
+     * @param  (Closure(): ?Deadline)|null  $deadline  The deadline now in force, asked for on every fetch: this provider outlives a withTimeout() callback.
      */
     public function __construct(
         private readonly Closure $request,
@@ -70,6 +73,7 @@ class ClientCredentialsTokenProvider implements TokenProvider
         private readonly int $lifetime,
         int $maxRetryWait = 10,
         int $maxRetryDuration = 20,
+        private readonly ?Closure $deadline = null,
     ) {
         if ($lifetime < self::MIN_LIFETIME || $lifetime > self::MAX_LIFETIME) {
             throw ConfigurationException::invalidTokenLifetime((string) $lifetime, self::MIN_LIFETIME, self::MAX_LIFETIME);
@@ -245,20 +249,25 @@ class ClientCredentialsTokenProvider implements TokenProvider
     /**
      * Send the token request and return its 2xx response: retried after a connection failure,
      * 408, 429 or 5xx, never after another 4xx. The first attempt gets the full timeout, each
-     * retry at most the time left of max_retry_duration.
+     * retry at most the time left of max_retry_duration. With a deadline, no attempt goes past it,
+     * and none starts with less than Deadline::MIN_REQUEST_SECONDS left.
      */
     private function sendTokenRequest(): Response
     {
+        $deadline = $this->deadline === null ? null : ($this->deadline)();
         $startedAt = RetryPolicy::now();
-        // Seconds of max_retry_duration left for the current retry; null for the first attempt.
+        // Seconds left for the current retry; null for the first attempt.
         $left = null;
 
         for ($attempt = 1; ; $attempt++) {
+            $deadline?->assertTimeLeft(self::OPERATION, self::METHOD, $this->tokenUrl);
             $request = ($this->request)();
 
             if ($left !== null) {
                 $request = RetryPolicy::limitTimeout($request, $left);
             }
+
+            $request = $deadline?->limit($request) ?? $request;
 
             try {
                 $response = $request->send(self::METHOD, $this->tokenUrl, ['json' => [
@@ -269,7 +278,7 @@ class ClientCredentialsTokenProvider implements TokenProvider
                     'expires_in' => $this->lifetime,
                 ]]);
             } catch (HttpConnectionException $exception) {
-                $left = $this->retries->waitBeforeRetry($attempt, null, $startedAt);
+                $left = $this->retries->waitBeforeRetry($attempt, null, $startedAt, $deadline);
 
                 if ($left !== null) {
                     continue;
@@ -286,7 +295,7 @@ class ClientCredentialsTokenProvider implements TokenProvider
             }
 
             $left = RetryPolicy::isRetryableStatus($response->status())
-                ? $this->retries->waitBeforeRetry($attempt, $response, $startedAt)
+                ? $this->retries->waitBeforeRetry($attempt, $response, $startedAt, $deadline)
                 : null;
 
             if ($left !== null) {

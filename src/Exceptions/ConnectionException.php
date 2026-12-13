@@ -5,7 +5,8 @@ namespace AlexanderPoellmann\LaravelZendesk\Exceptions;
 use Throwable;
 
 /**
- * No response arrived: the host could not be resolved or reached, the connection broke, or it timed out.
+ * No response arrived: the host could not be resolved or reached, the connection broke, it timed
+ * out, or the time limit of withTimeout() was used up before the request was sent.
  */
 class ConnectionException extends ZendeskException
 {
@@ -13,6 +14,9 @@ class ConnectionException extends ZendeskException
     private const array NOT_SENT_CURL_ERRORS = [6, 7];
 
     protected ?int $curlError = null;
+
+    /** The package did not start the request at all. */
+    protected bool $notSent = false;
 
     /**
      * @param  string  $transportMessage  The cURL or transport message, already sanitised.
@@ -42,14 +46,34 @@ class ConnectionException extends ZendeskException
     }
 
     /**
+     * The request was not sent: too little was left of the time limit given to withTimeout().
+     *
+     * @param  string|null  $method  Null when the request is not known yet, as for http().
+     * @param  float  $seconds  The limit given to withTimeout().
+     */
+    public static function timeLimitUsedUp(string $operation, ?string $method, string $url, float $seconds): static
+    {
+        $method = $method === null ? null : strtoupper($method);
+        $request = $method === null ? $url : "{$method} {$url}";
+
+        $exception = new static("Zendesk operation [{$operation}] failed: {$request} was not sent: the time limit of withTimeout() ({$seconds} s) was used up.");
+        $exception->operation = $operation;
+        $exception->requestMethod = $method;
+        $exception->requestUrl = $url;
+        $exception->notSent = true;
+
+        return $exception;
+    }
+
+    /**
      * Whether Zendesk may have received and processed the request.
      *
-     * False only when the request was certainly not sent: cURL error 6 (couldn't resolve host)
-     * or 7 (couldn't connect). A timeout (28) and every other failure may have reached Zendesk,
+     * False only when the request was certainly not sent: cURL error 6 (couldn't resolve host),
+     * 7 (couldn't connect), or the time limit of withTimeout() was used up before. A timeout (28) and every other failure may have reached Zendesk,
      * so check before resending a write.
      */
     public function outcomeUnknown(): bool
     {
-        return ! in_array($this->curlError, self::NOT_SENT_CURL_ERRORS, true);
+        return ! $this->notSent && ! in_array($this->curlError, self::NOT_SENT_CURL_ERRORS, true);
     }
 }

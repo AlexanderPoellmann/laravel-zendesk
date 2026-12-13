@@ -14,7 +14,8 @@ use Illuminate\Support\Sleep;
  * max_retry_duration left: the time since the first attempt started plus the planned wait plus
  * MIN_RETRY_SECONDS must not exceed it. A retry gets only the time that is left as its timeout
  * (limitTimeout()), so a read ends about max_retry_duration after it started, or one timeout
- * after it when the first attempt is slow. A Retry-After header is honoured up to max_retry_wait;
+ * after it when the first attempt is slow. Inside withTimeout(), the deadline counts instead of
+ * max_retry_duration where it ends first. A Retry-After header is honoured up to max_retry_wait;
  * a longer one ends the retries. Without it, the waits back off with jitter.
  *
  * Time is read from Carbon, so Carbon::setTestNow(), travel() and Sleep::fake(syncWithCarbon: true)
@@ -32,7 +33,7 @@ final class RetryPolicy
     /** Random milliseconds added to each backoff. */
     public const int MAX_JITTER_MS = 100;
 
-    /** The least time, in seconds, that must be left of max_retry_duration for a retry to start. */
+    /** The least time, in seconds, that must be left of max_retry_duration, and before the deadline, for a retry to start. */
     public const int MIN_RETRY_SECONDS = 1;
 
     /**
@@ -57,15 +58,17 @@ final class RetryPolicy
     }
 
     /**
-     * Wait before the attempt after $attempt and return the seconds of max_retry_duration left
-     * when it starts, or return null when there is none: the attempts are used up, Retry-After
-     * asks for longer than max_retry_wait, or less than MIN_RETRY_SECONDS would be left after
-     * the wait. Pass the result to limitTimeout() for the retry.
+     * Wait before the attempt after $attempt and return the seconds left when it starts: of
+     * max_retry_duration, or until the deadline if that is sooner. Return null when there is no
+     * such attempt: the attempts are used up, Retry-After asks for longer than max_retry_wait, or
+     * less than MIN_RETRY_SECONDS would be left after the wait. Pass the result to limitTimeout()
+     * for the retry.
      *
      * @param  Response|null  $response  The retryable response, or null after a connection failure.
      * @param  int  $startedAt  When the first attempt started, from now().
+     * @param  Deadline|null  $deadline  The deadline of withTimeout(), if any.
      */
-    public function waitBeforeRetry(int $attempt, ?Response $response, int $startedAt): ?float
+    public function waitBeforeRetry(int $attempt, ?Response $response, int $startedAt, ?Deadline $deadline = null): ?float
     {
         if ($attempt >= self::MAX_ATTEMPTS || $this->maxRetryDuration === 0) {
             return null;
@@ -83,6 +86,10 @@ final class RetryPolicy
 
         $leftMs = $this->maxRetryDuration * 1000 - (self::now() - $startedAt) - $waitMs;
 
+        if ($deadline !== null) {
+            $leftMs = min($leftMs, $deadline->millisecondsLeft() - $waitMs);
+        }
+
         if ($leftMs < self::MIN_RETRY_SECONDS * 1000) {
             return null;
         }
@@ -98,10 +105,14 @@ final class RetryPolicy
      */
     public static function limitTimeout(#[\SensitiveParameter] PendingRequest $request, float $seconds): PendingRequest
     {
-        $timeout = $request->getOptions()['timeout'] ?? null;
+        return $request->timeout(self::shorterTimeout($request->getOptions()['timeout'] ?? null, $seconds));
+    }
 
+    /** A request's own timeout option or $seconds, whichever is shorter; null and 0 mean no timeout, so $seconds. */
+    public static function shorterTimeout(mixed $timeout, float $seconds): float
+    {
         $own = (is_int($timeout) || is_float($timeout)) && $timeout > 0 ? (float) $timeout : INF;
 
-        return $request->timeout(min($own, $seconds));
+        return min($own, $seconds);
     }
 }

@@ -124,7 +124,12 @@ it('rejects invalid options and paths', function (string $path, array $options, 
 
     Http::assertNothingSent();
 })->with([
-    'unknown option' => ['tickets.json', ['headers' => []], 'Unknown Zendesk request options [headers]'],
+    'unknown option' => ['tickets.json', ['form' => []], 'Unknown Zendesk request options [form]'],
+    'headers that are no array' => ['tickets.json', ['headers' => 'X-Test: 1'], 'must be an array of names and values'],
+    'header without a name' => ['tickets.json', ['headers' => ['X-Test: 1']], 'Invalid name of a Zendesk request header: [0]'],
+    'header with a line break' => ['tickets.json', ['headers' => ['X-Test' => "a\r\nX-Other: b"]], 'header [X-Test] must be a string without control characters'],
+    'header that is no string' => ['tickets.json', ['headers' => ['X-Test' => 1]], 'header [X-Test] must be a string'],
+    'credentials as a header' => ['tickets.json', ['headers' => ['authorization' => 'Bearer x']], 'cannot set Authorization'],
     'json and body' => ['tickets.json', ['json' => [], 'body' => 'x', 'content_type' => 'text/plain'], 'either a [json] or a raw [body]'],
     'body without content type' => ['uploads.json', ['body' => 'x'], 'needs a [content_type]'],
     'absolute URL' => ['https://evil.example/api/v2/tickets.json', [], 'must be relative to /api/v2/'],
