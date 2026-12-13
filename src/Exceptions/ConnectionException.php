@@ -20,7 +20,7 @@ class ConnectionException extends ZendeskException
 
     /**
      * @param  string  $transportMessage  The cURL or transport message, already sanitised.
-     * @param  int|null  $curlError  The cURL error number from the Guzzle handler context, if known.
+     * @param  int|null  $curlError  The cURL error number from the Guzzle message, if known.
      * @param  string|null  $requestBody  The request body as printed, within ErrorMapper's limits; null for none.
      */
     public static function fromTransportFailure(

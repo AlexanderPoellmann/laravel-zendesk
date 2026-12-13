@@ -12,7 +12,7 @@ cd laravel-zendesk
 composer install
 ```
 
-The tests run against [Orchestra Testbench](https://packages.tools/testbench) and fake every HTTP request, so you need neither a Laravel app nor a Zendesk account.
+The tests run against [Orchestra Testbench](https://packages.tools/testbench) and fake every request to Zendesk, so you need neither a Laravel app nor a Zendesk account. One test connects to a closed port on `127.0.0.1` to check a real cURL error; it needs no network access.
 
 ## Checks
 

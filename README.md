@@ -23,6 +23,7 @@ Upgrading from 0.2? Read [UPGRADING.md](https://github.com/AlexanderPoellmann/la
 
 - PHP 8.4 or later
 - Laravel 12.28 or later, or Laravel 13
+- Guzzle `^7.9` or `^8.7`
 
 The package covers the parts of the Zendesk Support API that a typical Laravel application needs:
 

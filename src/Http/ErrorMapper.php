@@ -159,15 +159,17 @@ final class ErrorMapper
     }
 
     /**
-     * The cURL error number of a connection failure, from the Guzzle handler context.
+     * The cURL error number of a connection failure, from the Guzzle message, or null when the
+     * message does not start with one.
      */
     public static function curlError(#[\SensitiveParameter] Throwable $exception): ?int
     {
         for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
             if ($current instanceof GuzzleConnectException) {
-                $errno = $current->getHandlerContext()['errno'] ?? null;
-
-                return is_int($errno) && $errno > 0 ? $errno : null;
+                // Guzzle 8 removed getHandlerContext(); Guzzle 7 and 8 start the message with the number.
+                return preg_match('/^cURL error ([1-9]\d*):/', $current->getMessage(), $match) === 1
+                    ? (int) $match[1]
+                    : null;
             }
         }
 

@@ -18,6 +18,8 @@ use AlexanderPoellmann\LaravelZendesk\Zendesk;
 use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
+use GuzzleHttp\Exception\ResponseTransferException;
+use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Http\Client\Factory;
@@ -85,20 +87,21 @@ function connectionFailure(int $errno): Closure
     return static fn (RequestInterface $request, array $options): ConnectException => new ConnectException(
         "cURL error {$errno}: Failed to connect",
         $request,
-        null,
-        ['errno' => $errno],
     );
 }
 
-/** A transport error that carried a response, created inside the handler stack. */
+/**
+ * A transport error that carried a response, created inside the handler stack. Guzzle 8 has its
+ * own exception for it; in Guzzle 7 it is a RequestException.
+ */
 function transportErrorWithResponse(int $status): Closure
 {
-    return static fn (RequestInterface $request, array $options): RequestException => new RequestException(
+    $class = class_exists(ResponseTransferException::class) ? ResponseTransferException::class : RequestException::class;
+
+    return static fn (RequestInterface $request, array $options): TransferException => new $class(
         'cURL error 18: transfer closed with outstanding read data remaining',
         $request,
         json($status, ['error' => 'Partial']),
-        null,
-        ['errno' => 18],
     );
 }
 

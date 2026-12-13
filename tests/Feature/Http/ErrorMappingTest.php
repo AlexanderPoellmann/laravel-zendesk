@@ -215,10 +215,39 @@ it('reports whether a connection failure may have reached Zendesk', function (Cl
     'cURL 6, could not resolve host' => [fn () => TestCase::zendeskCurlFailure(6), false],
     'cURL 7, could not connect' => [fn () => TestCase::zendeskCurlFailure(7), false],
     'cURL 28, timeout' => [fn () => TestCase::zendeskCurlFailure(28), true],
+    'cURL 28, connect timeout' => [fn () => TestCase::zendeskCurlFailure(28, 'cURL error 28: Connection timed out after 5001 milliseconds'), true],
     'cURL 35, TLS handshake' => [fn () => TestCase::zendeskCurlFailure(35), true],
     'cURL 52, empty reply' => [fn () => TestCase::zendeskCurlFailure(52), true],
-    'no handler context' => [fn () => Http::failedConnection('Connection refused'), true],
+    'cURL 60, certificate error' => [fn () => TestCase::zendeskCurlFailure(60), true],
+    'no cURL error number' => [fn () => Http::failedConnection('Connection refused'), true],
+    'cURL error 7 not at the start' => [fn () => Http::failedConnection('Proxy reported cURL error 7: Failed to connect'), true],
 ]);
+
+// The other tests build Guzzle's message themselves; this one notices when Guzzle changes its format.
+it('reads the cURL error number of a real refused connection', function (): void {
+    $server = stream_socket_server('tcp://127.0.0.1:0');
+    $port = (int) substr(strrchr(stream_socket_get_name($server, false), ':'), 1);
+    fclose($server);
+
+    // The host is "{subdomain}.{hostname}", here 127.0.0.1. Windows can take about 2 seconds to refuse.
+    config()->set('laravel-zendesk', [
+        'subdomain' => '127',
+        'hostname' => '0.0.1',
+        'scheme' => 'http',
+        'port' => $port,
+        'auth' => 'token',
+        'token' => 'secret-access-token',
+        'connect_timeout' => 10,
+        'timeout' => 15,
+    ]);
+    Http::allowStrayRequests(["http://127.0.0.1:{$port}/*"]);
+
+    $exception = $this->thrownBy(fn () => app(RequestRunner::class)->send('create ticket', 'POST', 'tickets.json', ['json' => ['ticket' => []]]));
+
+    expect($exception)->toBeInstanceOf(ConnectionException::class)
+        ->and($exception->getMessage())->toContain("POST http://127.0.0.1:{$port}/api/v2/tickets.json got no response: cURL error 7: ")
+        ->and($exception->outcomeUnknown())->toBeFalse();
+})->skip(! extension_loaded('curl'), 'The curl extension is missing: a real cURL failure cannot be tested.');
 
 it('prints the JSON request body of a connection failure', function (): void {
     Http::fake(['*' => TestCase::zendeskCurlFailure(28, 'cURL error 28: Operation timed out after 30001 milliseconds with 0 bytes received')]);

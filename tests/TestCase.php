@@ -116,8 +116,9 @@ abstract class TestCase extends Orchestra
     }
 
     /**
-     * A faked connection failure with a cURL error number in the Guzzle handler context,
-     * as the cURL handler reports it. Push it to an Http::sequence() or return it from Http::fake().
+     * A faked connection failure with the cURL error number at the start of the message, as the
+     * cURL handler reports it. A custom message has to include the number itself. Push it to an
+     * Http::sequence() or return it from Http::fake().
      *
      * @return Closure(Request): PromiseInterface
      */
@@ -126,8 +127,6 @@ abstract class TestCase extends Orchestra
         return static fn (Request $request): PromiseInterface => Create::rejectionFor(new ConnectException(
             $message ?? "cURL error {$errno}: failure (see https://curl.haxx.se/libcurl/c/libcurl-errors.html) for {$request->url()}",
             $request->toPsrRequest(),
-            null,
-            ['errno' => $errno],
         ));
     }
 
