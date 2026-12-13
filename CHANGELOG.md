@@ -2,6 +2,36 @@
 
 All notable changes to `laravel-zendesk` will be documented in this file.
 
+## v0.3.1: ticket search, withTimeout() and idempotency keys - 2026-12-13
+
+Everything in this release is additive; no changes are needed when upgrading from 0.3.0.
+
+### Added
+
+- **Ticket search:** `tickets()->search('damaged parcel', perPage: 20, sortBy: TicketSort::UpdatedAt, sortOrder: SortOrder::Descending)` searches tickets with Zendesk's search syntax. With OAuth it needs the `read` scope.
+- **Requester of a ticket:** `requester()` returns the sideloaded requester, for search results and for `find()` and `list()` with `['include' => ['users']]`.
+- **One time limit for several calls:** `withTimeout(5, fn (Zendesk $zendesk) => …)` ends every request in the callback within 5 seconds in total, including the OAuth token request, retries and the resend after a 401. A request that can no longer start is not sent and throws a `ConnectionException` with `outcomeUnknown() === false`.
+- **Idempotency keys:** `tickets()->create($data, idempotencyKey: $order->uuid)` lets you retry a create within two hours without a duplicate ticket.
+
+### Fixed
+
+- **Data that cannot be sent as JSON:** text that is not valid UTF-8 (for example from an email) or `NAN` in a ticket, comment, user or anonymous request now throws an `InvalidArgumentException` that names the operation, before anything is sent. Before, Guzzle's own exception came through. `ZENDESK_CLIENT_ID`, `ZENDESK_CLIENT_SECRET` and `ZENDESK_SCOPE` that are not valid UTF-8 throw a `ConfigurationException`.
+  
+- **Credentials in exception traces:** the trace of an exception could contain the access token, API token or client secret
+  
+  - when Zendesk answered with 2xx but the response could not be mapped,
+  - when the request data or the OAuth settings were not valid UTF-8,
+  - when something threw during the wait before a retry,
+  - when a call inside `withTimeout()` or `withoutRetries()` failed and your own `TokenProvider` keeps its token in a property. Such a provider now appears only by its class name unless it has a `__debugInfo()` method.
+  
+  This affected only PHP setups that record frame arguments (`zend.exception_ignore_args=0`); PHP's production `php.ini` turns that off. The exception messages and `context()` never contained them.
+  
+
+### Good to know
+
+- Zendesk returns only the first 1,000 results of a search, and new tickets take up to a few minutes to appear.
+- The search text is part of the URL, so it appears in exception messages and `context()`. It can contain personal data such as an email address.
+
 ## v0.3.0: OAuth login, resource API and Laravel's HTTP client - 2026-12-06
 
 0.3 rebuilds the package on Laravel's own HTTP client and makes OAuth the default login. Zendesk stopped issuing API tokens on 2026-10-27 and deactivates all of them on 2027-04-30, and Zendesk's PHP client that 0.2 wrapped is no longer maintained. 0.3 drops that client, logs in with an OAuth confidential client (`client_credentials`), and adds a resource API with typed exceptions. `Http::fake()` now works for every Zendesk call.
