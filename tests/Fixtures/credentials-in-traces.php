@@ -11,6 +11,7 @@
  */
 
 use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
+use AlexanderPoellmann\LaravelZendesk\Zendesk;
 use AlexanderPoellmann\LaravelZendesk\ZendeskServiceProvider;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
@@ -28,6 +29,7 @@ require $argv[1];
 const CLIENT_SECRET = 'cs-9f2Kq7XwLm4Rt8Vb';
 const ACCESS_TOKEN_1 = 'at1-H3nP6sYc2Dq9Lf';
 const ACCESS_TOKEN_2 = 'at2-Z8mW4tGr7Bk1Ns';
+const FIXED_TOKEN = 'ft-K6yM3pDn8Us5Gz';
 const API_TOKEN = 'api-T5vQ2xJh9Pe3Cw';
 const USERNAME = 'agent@example.com';
 
@@ -89,7 +91,10 @@ function transportErrorWithResponse(int $status): Closure
 function setup(string $scenario): array
 {
     $clientCredentials = ['auth' => 'client_credentials', 'client_id' => 'client-id', 'client_secret' => CLIENT_SECRET];
+    $fixedToken = ['auth' => 'token', 'token' => FIXED_TOKEN];
     $apiToken = ['auth' => 'api_token', 'username' => USERNAME, 'token' => API_TOKEN];
+    // A subject of the wrong type: the ticket cannot be mapped.
+    $unmappable = ['id' => 42, 'subject' => ['not a string']];
 
     return match ($scenario) {
         'token endpoint 401' => [$clientCredentials, [
@@ -122,6 +127,42 @@ function setup(string $scenario): array
         'API 2xx without the expected body' => [$clientCredentials, [
             token(ACCESS_TOKEN_1), json(201, ['unexpected' => true]),
         ]],
+        'find() with an unmappable ticket',
+        'find() with an unmappable ticket inside withTimeout()',
+        'find() with an unmappable ticket inside withoutRetries()' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(200, ['ticket' => $unmappable]),
+        ]],
+        'find() with an unmappable ticket and a fixed token' => [$fixedToken, [
+            json(200, ['ticket' => $unmappable]),
+        ]],
+        'find() with an unmappable ticket and an API token' => [$apiToken, [
+            json(200, ['ticket' => $unmappable]),
+        ]],
+        'find() with an unmappable requester' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(200, ['ticket' => ['id' => 42, 'requester_id' => 7], 'users' => [['id' => 7, 'name' => ['not a string']]]]),
+        ]],
+        'list() with an unmappable ticket' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(200, ['tickets' => [$unmappable]]),
+        ]],
+        'search() with an unmappable ticket' => [$clientCredentials, [
+            token(ACCESS_TOKEN_1), json(200, ['results' => [['result_type' => 'ticket'] + $unmappable]]),
+        ]],
+    };
+}
+
+/** The call a scenario makes: tickets()->create() unless its name says otherwise. */
+function call(string $scenario): mixed
+{
+    return match ($scenario) {
+        'find() with an unmappable ticket',
+        'find() with an unmappable ticket and a fixed token',
+        'find() with an unmappable ticket and an API token' => zendesk()->tickets()->find(42),
+        'find() with an unmappable requester' => zendesk()->tickets()->find(42, ['include' => ['users']]),
+        'find() with an unmappable ticket inside withTimeout()' => zendesk()->withTimeout(5, static fn (Zendesk $zendesk) => $zendesk->tickets()->find(42)),
+        'find() with an unmappable ticket inside withoutRetries()' => zendesk()->withoutRetries(static fn (Zendesk $zendesk) => $zendesk->tickets()->find(42)),
+        'list() with an unmappable ticket' => zendesk()->tickets()->list(),
+        'search() with an unmappable ticket' => zendesk()->tickets()->search('damaged parcel'),
+        default => zendesk()->tickets()->create(new TicketData('Printer on fire', 'Help')),
     };
 }
 
@@ -147,7 +188,7 @@ function scenario(string $scenario): array
     set_error_handler(static fn (): bool => true, E_USER_DEPRECATED);
 
     try {
-        zendesk()->tickets()->create(new TicketData('Printer on fire', 'Help'));
+        call($scenario);
     } catch (Throwable $caught) {
         $exception = $caught;
     } finally {
@@ -177,6 +218,7 @@ function scenario(string $scenario): array
         'client secret' => CLIENT_SECRET,
         'access token 1' => ACCESS_TOKEN_1,
         'access token 2' => ACCESS_TOKEN_2,
+        'fixed token' => FIXED_TOKEN,
         'API token' => API_TOKEN,
         'Basic credentials' => base64_encode(USERNAME.'/token:'.API_TOKEN),
     ];
@@ -214,6 +256,14 @@ foreach ([
     'API connection failure with an API token',
     'API transport error with a response',
     'API 2xx without the expected body',
+    'find() with an unmappable ticket',
+    'find() with an unmappable ticket and a fixed token',
+    'find() with an unmappable ticket and an API token',
+    'find() with an unmappable requester',
+    'list() with an unmappable ticket',
+    'search() with an unmappable ticket',
+    'find() with an unmappable ticket inside withTimeout()',
+    'find() with an unmappable ticket inside withoutRetries()',
 ] as $name) {
     $results[$name] = scenario($name);
 }

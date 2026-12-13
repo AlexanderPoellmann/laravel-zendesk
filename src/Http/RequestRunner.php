@@ -204,7 +204,7 @@ class RequestRunner
      *
      * @throws UnexpectedResponseException
      */
-    public function toData(#[\SensitiveParameter] Response $response, string $operation, Closure $build): mixed
+    public function toData(#[\SensitiveParameter] Response $response, string $operation, #[\SensitiveParameter] Closure $build): mixed
     {
         try {
             return $build();
@@ -234,6 +234,23 @@ class RequestRunner
         } finally {
             $this->retriesEnabled = $previous;
         }
+    }
+
+    /**
+     * What print_r() and var_dump() show, also for a runner in the arguments of an exception's
+     * trace: the sent responses are left out, because each is listed with the credentials of its
+     * request and holds that request with its Authorization header. The connection shows its own
+     * redacted __debugInfo(). Not covered: Symfony's dump(), which also lists the real properties.
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'connection' => $this->connection,
+            'retriesEnabled' => $this->retriesEnabled,
+            'retries' => $this->retries,
+        ];
     }
 
     /**

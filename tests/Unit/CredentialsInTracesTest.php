@@ -44,5 +44,13 @@ it('keeps credentials out of exception traces', function (): void {
             'API connection failure with an API token' => ['class' => ConnectionException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
             'API transport error with a response' => ['class' => ServerException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
             'API 2xx without the expected body' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'find() with an unmappable ticket' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'find() with an unmappable ticket and a fixed token' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'find() with an unmappable ticket and an API token' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'find() with an unmappable requester' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'list() with an unmappable ticket' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'search() with an unmappable ticket' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'find() with an unmappable ticket inside withTimeout()' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
+            'find() with an unmappable ticket inside withoutRetries()' => ['class' => UnexpectedResponseException::class, 'args_recorded' => true, 'unused_responses' => 0, 'leaks' => []],
         ]);
 });

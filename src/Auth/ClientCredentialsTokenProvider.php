@@ -31,9 +31,8 @@ use SensitiveParameter;
  * and queue job starts with a new instance and an empty memory.
  *
  * The token request is retried like a read (RetryPolicy) and, inside withTimeout(), ends by the
- * deadline. Its exceptions never carry a
- * request or response body and chain no HTTP client exception: the request holds the
- * client secret, and a response may hold a token.
+ * deadline. Its exceptions never carry a request or response body and chain no HTTP client
+ * exception: the request holds the client secret, and a response may hold a token.
  *
  * @see https://developer.zendesk.com/api-reference/ticketing/oauth/grant_type_tokens/
  */

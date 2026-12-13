@@ -69,8 +69,8 @@ class ConnectionException extends ZendeskException
      * Whether Zendesk may have received and processed the request.
      *
      * False only when the request was certainly not sent: cURL error 6 (couldn't resolve host),
-     * 7 (couldn't connect), or the time limit of withTimeout() was used up before. A timeout (28) and every other failure may have reached Zendesk,
-     * so check before resending a write.
+     * 7 (couldn't connect), or the time limit of withTimeout() was used up before. A timeout (28)
+     * and every other failure may have reached Zendesk, so check before resending a write.
      */
     public function outcomeUnknown(): bool
     {
