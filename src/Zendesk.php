@@ -13,6 +13,7 @@ use AlexanderPoellmann\LaravelZendesk\Actions\FindTicketComment;
 use AlexanderPoellmann\LaravelZendesk\Actions\FindTicketRecipients;
 use AlexanderPoellmann\LaravelZendesk\Actions\FindUser;
 use AlexanderPoellmann\LaravelZendesk\Actions\ListTickets;
+use AlexanderPoellmann\LaravelZendesk\Actions\SearchTickets;
 use AlexanderPoellmann\LaravelZendesk\Actions\UpdateTicket;
 use AlexanderPoellmann\LaravelZendesk\Actions\UploadAttachment;
 use AlexanderPoellmann\LaravelZendesk\Data\AnonymousRequestData;
@@ -27,6 +28,7 @@ use AlexanderPoellmann\LaravelZendesk\Data\UserData;
 use AlexanderPoellmann\LaravelZendesk\Data\UserResponse;
 use AlexanderPoellmann\LaravelZendesk\Enums\Priority;
 use AlexanderPoellmann\LaravelZendesk\Enums\UserRole;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\ConnectionException;
 use AlexanderPoellmann\LaravelZendesk\Http\RequestRunner;
 use AlexanderPoellmann\LaravelZendesk\Http\ZendeskConnection;
 use AlexanderPoellmann\LaravelZendesk\Resources\Requests;
@@ -66,6 +68,7 @@ class Zendesk
         private FindUser $findUserAction,
         private FindCurrentUser $findCurrentUserAction,
         private AddTicketComment $addTicketCommentAction,
+        private SearchTickets $searchTicketsAction,
     ) {}
 
     /**
@@ -76,24 +79,31 @@ class Zendesk
      * client_credentials, getting it may fetch an access token) and follows no redirects.
      * The package adds nothing else: no retries, no token refresh after a 401 and no exception
      * mapping, so check the response yourself, for example with ->throw().
+     *
+     * Inside withTimeout(), the request gets the time left when it is built as its timeout, so
+     * build it right before you send it.
+     *
+     * @throws ConnectionException Inside withTimeout() with less than 0.1 seconds left.
      */
     public function http(): PendingRequest
     {
-        return $this->connection->authenticated();
+        return $this->withinDeadline($this->connection->authenticated());
     }
 
     /**
      * The same raw escape hatch as http(), without credentials.
      *
      * The base URL is {scheme}://{subdomain}.{hostname}[:{port}]/api/v2/; no redirects are followed, and
-     * the package adds no retries and no exception mapping.
+     * the package adds no retries and no exception mapping. Inside withTimeout() it works like http().
+     *
+     * @throws ConnectionException Inside withTimeout() with less than 0.1 seconds left.
      */
     public function anonymousHttp(): PendingRequest
     {
-        return $this->connection->anonymous();
+        return $this->withinDeadline($this->connection->anonymous());
     }
 
-    /** Authenticated ticket operations: create, find, list, update, add a comment and delete. */
+    /** Authenticated ticket operations: create, find, list, search, update, add a comment and delete. */
     public function tickets(): Tickets
     {
         return new Tickets(
@@ -103,6 +113,7 @@ class Zendesk
             updateTicketAction: $this->updateTicketAction,
             deleteTicketAction: $this->deleteTicketAction,
             addTicketCommentAction: $this->addTicketCommentAction,
+            searchTicketsAction: $this->searchTicketsAction,
         );
     }
 
@@ -167,6 +178,35 @@ class Zendesk
     public function withoutRetries(Closure $callback): mixed
     {
         return $this->runner->withoutRetries(fn (): mixed => $callback($this));
+    }
+
+    /**
+     * Run the callback with one time limit for all its Zendesk requests together.
+     *
+     * Every request of this instance ends within $seconds of this call: API requests, the OAuth
+     * token request, retries and their waits, the resend after a 401, and several calls in a row.
+     * Each request gets the time left as its timeout, which may be longer than the configured
+     * `timeout`. A retry starts only with at least 1 second left, any other request with at least
+     * 0.1 seconds. With less, it is not sent and throws a ConnectionException whose
+     * outcomeUnknown() is false.
+     *
+     * The callback receives this instance. In nested calls the earlier deadline counts. It can be
+     * combined with withoutRetries() in either order.
+     *
+     * Not covered: requests a custom TokenProvider sends itself, and a request from http() or
+     * anonymousHttp() that is sent after the callback ended: it keeps the timeout it was built with.
+     *
+     * @template TResult
+     *
+     * @param  float  $seconds  At least 0.1.
+     * @param  Closure(self): TResult  $callback
+     * @return TResult
+     *
+     * @throws InvalidArgumentException for $seconds below 0.1, INF or NAN.
+     */
+    public function withTimeout(float $seconds, Closure $callback): mixed
+    {
+        return $this->connection->withTimeout($seconds, fn (): mixed => $callback($this));
     }
 
     /**
@@ -364,6 +404,20 @@ class Zendesk
         $this->deprecated(__FUNCTION__, 'uploads()->create()');
 
         return $this->uploads()->create(new AttachmentData($filePath, $mimeType, $fileName));
+    }
+
+    /** A raw request, limited to the time left inside withTimeout(). */
+    private function withinDeadline(#[\SensitiveParameter] PendingRequest $request): PendingRequest
+    {
+        $deadline = $this->connection->deadline();
+
+        if ($deadline === null) {
+            return $request;
+        }
+
+        $deadline->assertTimeLeft('raw request', null, $this->connection->apiUrl(''));
+
+        return $deadline->limit($request);
     }
 
     /** One E_USER_DEPRECATED per process for each deprecated method. */

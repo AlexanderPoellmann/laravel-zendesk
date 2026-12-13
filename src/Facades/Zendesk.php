@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static \AlexanderPoellmann\LaravelZendesk\Resources\Uploads uploads()
  * @method static \AlexanderPoellmann\LaravelZendesk\ZendeskTicket ticket(int $ticketId)
  * @method static mixed withoutRetries(\Closure $callback)
+ * @method static mixed withTimeout(float $seconds, \Closure $callback)
  * @method static \AlexanderPoellmann\LaravelZendesk\Data\TicketResponse createTicket(string $subject, string $body, ?\AlexanderPoellmann\LaravelZendesk\Enums\Priority $priority = null, array<int, string> $uploads = [], array<string, mixed> $additionalAttributes = []) Deprecated: use tickets()->create() instead.
  * @method static \AlexanderPoellmann\LaravelZendesk\Data\TicketResponse createTicketFromData(\AlexanderPoellmann\LaravelZendesk\Data\TicketData $data) Deprecated: use tickets()->create() instead.
  * @method static \AlexanderPoellmann\LaravelZendesk\Data\TicketResponse findTicket(int $ticketId, array<string, mixed> $query = []) Deprecated: use tickets()->find() instead.

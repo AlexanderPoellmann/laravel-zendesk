@@ -7,12 +7,16 @@ use AlexanderPoellmann\LaravelZendesk\Actions\CreateTicket;
 use AlexanderPoellmann\LaravelZendesk\Actions\DeleteTicket;
 use AlexanderPoellmann\LaravelZendesk\Actions\FindTicket;
 use AlexanderPoellmann\LaravelZendesk\Actions\ListTickets;
+use AlexanderPoellmann\LaravelZendesk\Actions\SearchTickets;
 use AlexanderPoellmann\LaravelZendesk\Actions\UpdateTicket;
 use AlexanderPoellmann\LaravelZendesk\Data\CommentData;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketData;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketListResponse;
 use AlexanderPoellmann\LaravelZendesk\Data\TicketResponse;
+use AlexanderPoellmann\LaravelZendesk\Enums\SortOrder;
+use AlexanderPoellmann\LaravelZendesk\Enums\TicketSort;
 use AlexanderPoellmann\LaravelZendesk\Exceptions\ConflictException;
+use AlexanderPoellmann\LaravelZendesk\Exceptions\UnprocessableException;
 use AlexanderPoellmann\LaravelZendesk\Support\Ids;
 use DateTimeInterface;
 use InvalidArgumentException;
@@ -32,11 +36,23 @@ class Tickets
         private readonly UpdateTicket $updateTicketAction,
         private readonly DeleteTicket $deleteTicketAction,
         private readonly AddTicketComment $addTicketCommentAction,
+        private readonly SearchTickets $searchTicketsAction,
     ) {}
 
-    public function create(TicketData $data): TicketResponse
+    /**
+     * Create a ticket; sent once, never retried.
+     *
+     * With an $idempotencyKey you can send the same ticket again after a lost response, for example
+     * from a queued job: for two hours, Zendesk answers the same key and body with the original
+     * response instead of creating a second ticket. Use one stable key per business object, such as
+     * the UUID of an order.
+     *
+     * @throws InvalidArgumentException for a blank $idempotencyKey, before anything is sent.
+     * @throws UnprocessableException errorCode() "IdempotentRequestError": the key was used with a different body.
+     */
+    public function create(TicketData $data, ?string $idempotencyKey = null): TicketResponse
     {
-        return $this->createTicketAction->execute($data);
+        return $this->createTicketAction->execute($data, $idempotencyKey);
     }
 
     /**
@@ -53,6 +69,34 @@ class Tickets
     public function list(array $query = []): TicketListResponse
     {
         return $this->listTicketsAction->execute($query);
+    }
+
+    /**
+     * Search tickets, each with its requester (TicketResponse::requester()).
+     *
+     * Zendesk returns only the first 1,000 results of a search, while `count` is the number of all
+     * matches. New tickets can take a few minutes to appear. With OAuth, search needs the `read`
+     * scope; `tickets:read` is not enough.
+     *
+     * The search text is part of the URL, so it appears in exception messages and context().
+     *
+     * @param  string  $query  Zendesk search syntax. "type:ticket" is added; operators are not removed.
+     * @param  int  $perPage  1 to 100.
+     * @param  TicketSort|null  $sortBy  Null sorts by relevance.
+     * @param  SortOrder|null  $sortOrder  Null leaves the order to Zendesk: descending.
+     *
+     * @throws InvalidArgumentException for a blank query, $perPage outside 1 to 100, $page below 1 or a page beyond the first 1,000 results, before anything is sent.
+     *
+     * @see https://developer.zendesk.com/api-reference/ticketing/ticket-management/search/
+     */
+    public function search(
+        string $query,
+        int $perPage = SearchTickets::MAX_PER_PAGE,
+        ?TicketSort $sortBy = null,
+        ?SortOrder $sortOrder = null,
+        int $page = 1,
+    ): TicketListResponse {
+        return $this->searchTicketsAction->execute($query, $perPage, $sortBy, $sortOrder, $page);
     }
 
     /**
