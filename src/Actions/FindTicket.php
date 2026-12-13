@@ -24,7 +24,8 @@ class FindTicket
             'query' => Query::withSideloads($query),
         ]);
         $ticket = $this->runner->requireKey($response, 'ticket', self::OPERATION);
+        $users = $response->json('users');
 
-        return $this->runner->toData($response, self::OPERATION, fn (): TicketResponse => TicketResponse::from($ticket));
+        return $this->runner->toData($response, self::OPERATION, fn (): TicketResponse => TicketResponse::from($ticket)->attachRequester($users));
     }
 }

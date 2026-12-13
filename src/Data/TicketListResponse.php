@@ -12,6 +12,7 @@ class TicketListResponse extends Data
 
     /**
      * @param  array<int, TicketResponse>  $tickets
+     * @param  int|null  $count  All matching tickets, not only those on this page. For a search it can exceed the 1,000 results Zendesk returns.
      * @param  array<string, mixed>  $meta
      * @param  array<string, mixed>  $links
      */
@@ -33,14 +34,37 @@ class TicketListResponse extends Data
      */
     public static function fromApi(array $payload): self
     {
+        return self::listed($payload, 'tickets');
+    }
+
+    /**
+     * The page of tickets listed under $key, each with its requester if the users were sideloaded.
+     *
+     * Its name must not start with "from" or "collect": laravel-data calls such static methods for
+     * from() and collect() and picks them by their parameters. For the same reason fromApi() keeps
+     * its single parameter.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $payload
+     * @param  string|null  $resultType  Skip entries whose `result_type` is not this one; null keeps every entry.
+     *
+     * @throws UnexpectedValueException A ticket entry is not a JSON object.
+     */
+    public static function listed(array $payload, string $key, ?string $resultType = null): self
+    {
         $tickets = [];
 
-        foreach (is_array($payload['tickets'] ?? null) ? $payload['tickets'] : [] as $ticket) {
+        foreach (is_array($payload[$key] ?? null) ? $payload[$key] : [] as $ticket) {
             if (! is_array($ticket)) {
                 throw new UnexpectedValueException('Expected each Zendesk ticket to be a JSON object.');
             }
 
-            $tickets[] = TicketResponse::from($ticket);
+            if ($resultType !== null && ($ticket['result_type'] ?? null) !== $resultType) {
+                continue;
+            }
+
+            $tickets[] = TicketResponse::from($ticket)->attachRequester($payload['users'] ?? null);
         }
 
         $list = new self(
