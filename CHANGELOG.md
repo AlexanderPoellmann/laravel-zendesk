@@ -2,6 +2,18 @@
 
 All notable changes to `laravel-zendesk` will be documented in this file.
 
+## v0.3.2: Guzzle 8 support - 2026-12-13
+
+The package now works with Guzzle 8 as well as Guzzle 7. No changes are needed when upgrading from 0.3.1.
+
+### Added
+
+- **Guzzle 8:** `guzzlehttp/guzzle` `^8.7` is allowed next to `^7.9`. Laravel 13 can use either version; Laravel 12 stays on Guzzle 7.
+
+### Good to know
+
+- **Only in tests:** `Http::failedConnection()` without a message simulates "could not resolve host". The `ConnectionException` now reports `outcomeUnknown() === false` for it, as it does for the real error. Before, it was `true`. If your tests use it to simulate an unknown outcome, pass a timeout message instead: `Http::failedConnection('cURL error 28: Operation timed out')`.
+
 ## v0.3.1: ticket search, withTimeout() and idempotency keys - 2026-12-13
 
 Everything in this release is additive; no changes are needed when upgrading from 0.3.0.
